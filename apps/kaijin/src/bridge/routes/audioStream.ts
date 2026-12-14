@@ -22,7 +22,7 @@ import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('bridge:audio-stream');
 
-const UPSTREAM_CHUNK_BYTES = 512 * 1024;
+const UPSTREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB (~100s of 160 kbps Opus in one fetch)
 const PER_CHUNK_TIMEOUT_MS = 12_000;
 const RETRY_BACKOFF_MS = [200, 500] as const;
 const RETRYABLE_HTTP_STATUSES = new Set([403, 410, 416, 500, 502, 503]);
@@ -420,6 +420,17 @@ export function registerAudioStreamRoutes(
       deps.audioSourceService.evictStream(target.canonicalTarget, prefer);
       hlsAssembler.evict(diskCacheKey);
     } else if (deps.mediaCacheService) {
+      const hotHit = deps.mediaCacheService.getHotAudioBuffer(diskCacheKey);
+      if (hotHit) {
+        return {
+          codec: hotHit.meta.codec,
+          bitrateKbps: hotHit.meta.bitrateKbps,
+          sampleRate: hotHit.meta.sampleRate,
+          itag: hotHit.meta.itag,
+          loudnessDb: hotHit.meta.loudnessDb,
+          contentLength: hotHit.buffer.byteLength,
+        };
+      }
       const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
       if (diskHit) {
         return {
@@ -550,6 +561,51 @@ export function registerAudioStreamRoutes(
       deps.audioSourceService.evictStream(target.canonicalTarget, prefer);
       hlsAssembler.evict(diskCacheKey);
     } else if (deps.mediaCacheService) {
+      // 1a. Sub-millisecond RAM hot-buffer hit for zero-lag seeking
+      const hotHit = deps.mediaCacheService.getHotAudioBuffer(diskCacheKey);
+      if (hotHit) {
+        const total = hotHit.buffer.byteLength;
+        const rangeHeader = req.headers.range;
+        const hotMeta: AudioStreamMeta = {
+          codec: hotHit.meta.codec,
+          bitrateKbps: hotHit.meta.bitrateKbps,
+          sampleRate: hotHit.meta.sampleRate,
+          itag: hotHit.meta.itag,
+          loudnessDb: hotHit.meta.loudnessDb,
+          contentLength: total,
+        };
+
+        setAudioMetaHeaders(reply, hotMeta);
+        reply.header('Content-Type', hotHit.meta.contentType || 'audio/webm');
+        reply.header('Cache-Control', 'private, max-age=3600');
+        reply.header('X-Cache', 'HIT');
+        reply.header('X-Cache-Tier', 'RAM');
+
+        if (rangeHeader) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+          if (!match) {
+            reply.code(416).header('Content-Range', `bytes */${total}`).send();
+            return reply;
+          }
+          const start = match[1] ? Number(match[1]) : 0;
+          const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+          if (start >= total || start > end || start < 0) {
+            reply.code(416).header('Content-Range', `bytes */${total}`).send();
+            return reply;
+          }
+          const chunkSize = end - start + 1;
+          reply
+            .code(206)
+            .header('Content-Range', `bytes ${start}-${end}/${total}`)
+            .header('Content-Length', String(chunkSize));
+          return reply.send(hotHit.buffer.subarray(start, end + 1));
+        }
+
+        reply.code(200).header('Content-Length', String(total));
+        return reply.send(hotHit.buffer);
+      }
+
+      // 1b. Local SSD disk cache hit
       const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
       if (diskHit) {
         try {
@@ -569,6 +625,7 @@ export function registerAudioStreamRoutes(
           reply.header('Content-Type', diskHit.meta.contentType || 'audio/webm');
           reply.header('Cache-Control', 'private, max-age=3600');
           reply.header('X-Cache', 'HIT');
+          reply.header('X-Cache-Tier', 'DISK');
 
           if (rangeHeader) {
             const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
@@ -839,14 +896,15 @@ export function registerAudioStreamRoutes(
           const backoffMs = RETRY_BACKOFF_MS[retry];
           await delay(backoffMs, requestAbort.signal);
 
-          // Automatic 403/410 fresh re-resolution with yt-dlp.exe escalation on final retry
+          // Automatic 403/410 fresh re-resolution: try fresh primary client (VISIONOS) first,
+          // escalating to yt-dlp.exe only on the final attempt to avoid multi-second seek stalls.
           const isFinalAttempt = retry === RETRY_BACKOFF_MS.length - 1;
           resolved = await deps.audioSourceService.handleStreamHttpFailure(
             trackTarget,
             res.status,
             {
               preferFormat: prefer,
-              forceYtDlp: isFinalAttempt || (res.status === 403 && resolved.sourceProvider !== 'direct'),
+              forceYtDlp: isFinalAttempt && resolved.sourceProvider !== 'direct',
             },
             requestAbort.signal,
           );

@@ -92,6 +92,8 @@ const GAPLESS_HANDOFF_MS = 80;
 const CROSSFADE_CURVE_SAMPLES = 64;
 const RETRY_DELAYS_MS = [350, 900] as const;
 const CONTEXT_RECOVERY_COOLDOWN_MS = 500;
+const BUFFERING_DEBOUNCE_MS = 180;
+const SEEK_RESTORE_FALLBACK_MS = 40;
 
 /**
  * Validates a configured `audiooutput` device ID against `navigator.mediaDevices.enumerateDevices()`.
@@ -220,6 +222,9 @@ export class LocalAudioEngine {
   private pauseTimer: number | null = null;
   private crossfadeCleanupTimer: number | null = null;
   private recoveryTimer: number | null = null;
+  private bufferingDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private seekRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+  private seekGainDimmed = false;
 
   private readonly boundContextStateChange = () => {
     this.handleContextStateChange();
@@ -792,8 +797,7 @@ export class LocalAudioEngine {
       'waiting',
       () => {
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
-        this.callbacks.onBufferingChange?.(true);
-        this.callbacks.onStateHint?.('buffering');
+        this.scheduleBufferingHint(deck.sessionId);
       },
       sig,
     );
@@ -803,9 +807,26 @@ export class LocalAudioEngine {
       () => {
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
         if (!el.paused && el.readyState < 3) {
-          this.callbacks.onBufferingChange?.(true);
-          this.callbacks.onStateHint?.('buffering');
+          this.scheduleBufferingHint(deck.sessionId);
         }
+      },
+      sig,
+    );
+
+    el.addEventListener(
+      'seeked',
+      () => {
+        if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+        this.clearBufferingDebounce();
+        this.restoreSeekGain(0.014);
+        const pos = Number.isFinite(el.currentTime) ? Math.round(el.currentTime * 1000) : 0;
+        const dur = Number.isFinite(el.duration) ? Math.round(el.duration * 1000) : 0;
+        deck.lastKnownPositionMs = pos;
+        this.callbacks.onBufferingChange?.(false);
+        if (!this.lowPowerRenderBypass) {
+          this.callbacks.onTimeUpdate?.(pos, dur);
+        }
+        this.callbacks.onStateHint?.(el.paused ? 'paused' : 'playing');
       },
       sig,
     );
@@ -814,6 +835,8 @@ export class LocalAudioEngine {
       'playing',
       () => {
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+        this.clearBufferingDebounce();
+        this.restoreSeekGain(0.014);
         deck.retryAttempt = 0;
         this.callbacks.onBufferingChange?.(false);
         this.callbacks.onStateHint?.('playing');
@@ -825,6 +848,7 @@ export class LocalAudioEngine {
       'pause',
       () => {
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+        this.clearBufferingDebounce();
         if (!el.ended) {
           this.callbacks.onStateHint?.('paused');
         }
@@ -840,6 +864,7 @@ export class LocalAudioEngine {
           return;
         }
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+        this.clearBufferingDebounce();
         this.callbacks.onBufferingChange?.(false);
       },
       sig,
@@ -853,6 +878,7 @@ export class LocalAudioEngine {
           return;
         }
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+        this.clearBufferingDebounce();
         this.callbacks.onBufferingChange?.(false);
       },
       sig,
@@ -1021,6 +1047,46 @@ export class LocalAudioEngine {
       window.clearTimeout(id);
       this[ref] = null;
     }
+  }
+
+  private clearBufferingDebounce(): void {
+    if (this.bufferingDebounceTimer !== null) {
+      globalThis.clearTimeout(this.bufferingDebounceTimer);
+      this.bufferingDebounceTimer = null;
+    }
+  }
+
+  private scheduleBufferingHint(sessionId: number): void {
+    if (this.bufferingDebounceTimer !== null) return;
+    this.bufferingDebounceTimer = globalThis.setTimeout(() => {
+      this.bufferingDebounceTimer = null;
+      if (sessionId !== this.activeSessionId || !this.decks) return;
+      const active = this.decks[this.activeDeckId];
+      if (!active || active.sessionId !== sessionId) return;
+      if (!active.el.paused && active.el.readyState < 3) {
+        this.callbacks.onBufferingChange?.(true);
+        this.callbacks.onStateHint?.('buffering');
+      }
+    }, BUFFERING_DEBOUNCE_MS);
+  }
+
+  private clearSeekRestoreTimer(): void {
+    if (this.seekRestoreTimer !== null) {
+      globalThis.clearTimeout(this.seekRestoreTimer);
+      this.seekRestoreTimer = null;
+    }
+  }
+
+  private restoreSeekGain(rampSec = 0.014): void {
+    this.clearSeekRestoreTimer();
+    if (!this.seekGainDimmed) return;
+    this.seekGainDimmed = false;
+    if (!this.ctx || !this.mixBus) return;
+    const now = this.ctx.currentTime;
+    const current = Number.isFinite(this.mixBus.gain.value) ? this.mixBus.gain.value : 0.001;
+    this.mixBus.gain.cancelScheduledValues(now);
+    this.mixBus.gain.setValueAtTime(Math.max(0.001, current), now);
+    this.mixBus.gain.linearRampToValueAtTime(1, now + Math.max(0.005, rampSec));
   }
 
   private clearDeckPendingSeek(deck: AudioDeck): void {
@@ -1402,6 +1468,8 @@ export class LocalAudioEngine {
     this.activeSessionId = sessionId;
     this.clearTimer('pauseTimer');
     this.clearTimer('recoveryTimer');
+    this.clearBufferingDebounce();
+    this.restoreSeekGain(0.005);
     this.cancelCrossfade();
 
     this.ensureGraph();
@@ -1475,6 +1543,8 @@ export class LocalAudioEngine {
     this.activeSessionId = sessionId;
     this.clearTimer('pauseTimer');
     this.clearTimer('recoveryTimer');
+    this.clearBufferingDebounce();
+    this.restoreSeekGain(0.005);
     this.cancelCrossfade();
 
     this.ensureGraph();
@@ -1665,6 +1735,8 @@ export class LocalAudioEngine {
     this.activeSessionId = 0;
     this.clearTimer('pauseTimer');
     this.clearTimer('recoveryTimer');
+    this.clearBufferingDebounce();
+    this.restoreSeekGain(0.005);
     this.cancelCrossfade();
     if (!this.decks) return;
 
@@ -1676,8 +1748,24 @@ export class LocalAudioEngine {
   seek(positionMs: number): void {
     if (!this.decks) return;
     this.cancelCrossfade();
+    this.clearBufferingDebounce();
     const active = this.getActiveDeck();
     const sec = Math.max(0, positionMs / 1000);
+
+    // Imperceptible 6ms micro-declick envelope on mixBus while actively playing
+    if (!active.el.paused && this.ctx && this.mixBus) {
+      const now = this.ctx.currentTime;
+      const current = Number.isFinite(this.mixBus.gain.value) ? this.mixBus.gain.value : 1;
+      this.mixBus.gain.cancelScheduledValues(now);
+      this.mixBus.gain.setValueAtTime(current, now);
+      this.mixBus.gain.linearRampToValueAtTime(0.001, now + 0.006);
+      this.seekGainDimmed = true;
+      this.clearSeekRestoreTimer();
+      this.seekRestoreTimer = globalThis.setTimeout(() => {
+        this.restoreSeekGain(0.014);
+      }, SEEK_RESTORE_FALLBACK_MS);
+    }
+
     if (Number.isFinite(active.el.duration) && active.el.duration > 0) {
       active.el.currentTime = Math.min(sec, active.el.duration);
     } else {

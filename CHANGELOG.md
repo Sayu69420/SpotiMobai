@@ -2,6 +2,13 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.1] - 2026-12-15
+
+### Fixes
+- Fixed timestamp-seeking buffering and lag for smoother playback transitions.
+
+---
+
 ## [2.0.0] - 2026-12-15
 
 ### In-Process Multi-Source Audio Engine (Zero Java / Zero Lavalink)

@@ -25,7 +25,7 @@ import { LocalMusicService } from '../src/services/localMusicService.js';
 import { LyricsService } from '../src/services/lyricsService.js';
 
 const TEST_BRIDGE_TOKEN = 'test_bridge_token_0123456789abcdef';
-const TEST_PAYLOAD_SIZE = 1_200_000; // > 2 x 512 KiB chunks
+const TEST_PAYLOAD_SIZE = 4_500_000; // > 2 x 2 MiB chunks
 
 describe('Audio Pipeline, Range Proxy & In-Process Multi-Source Bridge', () => {
   let dbClient: DbClient;
@@ -58,13 +58,13 @@ describe('Audio Pipeline, Range Proxy & In-Process Multi-Source Bridge', () => {
         match && match[2] ? Math.min(payload.length - 1, Number(match[2])) : payload.length - 1;
 
       if (reqUrl.startsWith('/flaky.webm')) {
-        if (start === 512 * 1024 && chunk2Faults === 0) {
+        if (start === 2 * 1024 * 1024 && chunk2Faults === 0) {
           chunk2Faults += 1;
           res.writeHead(403, { 'Content-Type': 'text/plain' });
           res.end('Forbidden (simulated expired URL)');
           return;
         }
-        if (start === 1024 * 1024 && chunk3Faults === 0) {
+        if (start === 4 * 1024 * 1024 && chunk3Faults === 0) {
           chunk3Faults += 1;
           req.socket.destroy();
           return;

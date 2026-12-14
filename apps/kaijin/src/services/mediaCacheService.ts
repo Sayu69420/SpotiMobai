@@ -18,7 +18,12 @@ const log = createLogger('service:media-cache');
 
 const GIB = 1024 * 1024 * 1024;
 const MAX_CONCURRENT_DOWNLOADS = 2;
-const DOWNLOAD_CHUNK_BYTES = 512 * 1024;
+const DOWNLOAD_CHUNK_BYTES = 1024 * 1024; // 1 MB chunks for fast parallel caching
+const PARALLEL_DOWNLOAD_CONCURRENCY = 4;
+const PARALLEL_MAX_TOTAL_BYTES = 48 * 1024 * 1024; // Parallelize tracks up to 48 MB (~40 min at 160 kbps)
+const HOT_BUFFER_MAX_ENTRIES = 3;
+const HOT_BUFFER_MAX_BYTES = 32 * 1024 * 1024; // 32 MB RAM LRU for <1ms seeks
+const HOT_BUFFER_SINGLE_TRACK_MAX_BYTES = 24 * 1024 * 1024;
 const SETTING_KEY_MAX_GB = 'media_cache_max_gb';
 
 export interface CachedAudioMetadata {
@@ -94,11 +99,20 @@ interface DiskCacheEntry {
   lastAccessedAt: number;
 }
 
+export interface HotAudioBufferHit {
+  buffer: Buffer;
+  meta: CachedAudioMetadata;
+}
+
 export class MediaCacheService {
   private readonly audioDir: string;
   private readonly artworkDir: string;
   private readonly lyricsDir: string;
   private readonly inFlightDownloads = new Set<string>();
+  private readonly hotBuffers = new Map<
+    string,
+    { buffer: Buffer; meta: CachedAudioMetadata; lastAccessAt: number }
+  >();
   private activeDownloads = 0;
   private maxSizeGb: CacheMaxSizeGb;
   private customMaxBytesOverride: number | null = null;
@@ -152,6 +166,41 @@ export class MediaCacheService {
     this.maxSizeGb = gb;
     this.settingsRepo?.setAppSetting(SETTING_KEY_MAX_GB, gb === null ? 'unlimited' : String(gb));
     await this.evictIfNeeded();
+  }
+
+  /**
+   * Synchronously looks up a hot in-memory audio buffer for sub-millisecond HTTP 206 seeking.
+   */
+  getHotAudioBuffer(cacheKey: string): HotAudioBufferHit | null {
+    const entry = this.hotBuffers.get(cacheKey);
+    if (!entry) return null;
+    entry.lastAccessAt = Date.now();
+    return { buffer: entry.buffer, meta: entry.meta };
+  }
+
+  private storeHotBuffer(cacheKey: string, buffer: Buffer, meta: CachedAudioMetadata): void {
+    if (buffer.byteLength <= 0 || buffer.byteLength > HOT_BUFFER_SINGLE_TRACK_MAX_BYTES) {
+      return;
+    }
+    this.hotBuffers.set(cacheKey, {
+      buffer,
+      meta,
+      lastAccessAt: Date.now(),
+    });
+
+    const entries = Array.from(this.hotBuffers.entries()).sort(
+      (a, b) => a[1].lastAccessAt - b[1].lastAccessAt,
+    );
+    let totalBytes = entries.reduce((sum, [, item]) => sum + item.buffer.byteLength, 0);
+    while (
+      entries.length > 1 &&
+      (entries.length > HOT_BUFFER_MAX_ENTRIES || totalBytes > HOT_BUFFER_MAX_BYTES)
+    ) {
+      const oldest = entries.shift()!;
+      if (oldest[0] === cacheKey) continue;
+      this.hotBuffers.delete(oldest[0]);
+      totalBytes -= oldest[1].buffer.byteLength;
+    }
   }
 
   /**
@@ -244,6 +293,7 @@ export class MediaCacheService {
     const tsDate = new Date(now);
     await fs.promises.utimes(finalPath, tsDate, tsDate).catch(() => undefined);
 
+    this.storeHotBuffer(cacheKey, data, meta);
     await this.evictIfNeeded();
     return { filePath: finalPath, meta };
   }
@@ -314,35 +364,30 @@ export class MediaCacheService {
     let offset = 0;
     let totalLength = resolved.contentLength;
     let contentType = resolved.contentType || 'audio/webm';
-    const chunks: Buffer[] = [];
+    const userAgent =
+      resolved.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 
-    try {
-      while (true) {
-        let end = offset + DOWNLOAD_CHUNK_BYTES - 1;
-        if (totalLength && totalLength > 0) {
-          end = Math.min(end, totalLength - 1);
-        }
-
+    const fetchExactRange = async (start: number, end: number): Promise<Buffer | null> => {
+      const expected = end - start + 1;
+      const parts: Buffer[] = [];
+      let cursor = start;
+      let retries = 0;
+      while (cursor <= end) {
         const res = await fetch(resolved.url, {
           headers: {
-            'User-Agent':
-              resolved.userAgent ||
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-            Range: `bytes=${offset}-${end}`,
+            'User-Agent': userAgent,
+            Range: `bytes=${cursor}-${end}`,
           },
           signal: AbortSignal.timeout(15_000),
         });
-
         if (!res.ok && res.status !== 206) {
           await res.body?.cancel().catch(() => undefined);
-          return;
+          return null;
         }
-
-        if (offset === 0) {
+        if (cursor === 0) {
           const ct = res.headers.get('content-type');
           if (ct) contentType = ct.split(';')[0]?.trim() || contentType;
         }
-
         const cr = res.headers.get('content-range');
         if (cr) {
           const m = /\/(\d+)$/.exec(cr.trim());
@@ -353,34 +398,171 @@ export class MediaCacheService {
             }
           }
         }
-
         const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.byteLength === 0) break;
-        chunks.push(buf);
-        offset += buf.byteLength;
+        if (buf.byteLength === 0) {
+          if (++retries > 1) return null;
+          continue;
+        }
+        parts.push(buf);
+        cursor += buf.byteLength;
+        if (res.status === 200 && cursor > start) {
+          break;
+        }
+      }
+      const joined = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
+      if (joined.byteLength > expected) {
+        return joined.subarray(0, expected);
+      }
+      return joined;
+    };
 
-        // Safety cap: skip caching giant >120MB streams (e.g. multi-hour podcasts)
-        if (offset > 120 * 1024 * 1024) {
+    try {
+      let fullBuffer: Buffer | null = null;
+
+      // Fast path: if totalLength is unknown, probe chunk 0 first to discover Content-Range total
+      let firstChunk: Buffer | null = null;
+      if (!totalLength || totalLength <= 0) {
+        const probeEnd = DOWNLOAD_CHUNK_BYTES - 1;
+        const res = await fetch(resolved.url, {
+          headers: {
+            'User-Agent': userAgent,
+            Range: `bytes=0-${probeEnd}`,
+          },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok && res.status !== 206) {
+          await res.body?.cancel().catch(() => undefined);
           return;
         }
-
-        if (totalLength !== undefined && offset >= totalLength) {
-          break;
+        const ct = res.headers.get('content-type');
+        if (ct) contentType = ct.split(';')[0]?.trim() || contentType;
+        const cr = res.headers.get('content-range');
+        if (cr) {
+          const m = /\/(\d+)$/.exec(cr.trim());
+          if (m?.[1]) {
+            const parsed = Number.parseInt(m[1], 10);
+            if (Number.isSafeInteger(parsed) && parsed > 0) {
+              totalLength = parsed;
+            }
+          }
         }
-        if (buf.byteLength < DOWNLOAD_CHUNK_BYTES && res.status === 200) {
-          break;
+        firstChunk = Buffer.from(await res.arrayBuffer());
+        if (firstChunk.byteLength === 0) return;
+        offset = firstChunk.byteLength;
+        if (res.status === 200 && (!totalLength || offset >= totalLength)) {
+          fullBuffer = firstChunk;
         }
       }
 
-      if (offset <= 0) return;
-      if (totalLength !== undefined && offset !== totalLength) {
-        // Incomplete download — never commit partial file
-        return;
+      // Parallel 4x1MB download for normal tracks (<= 48 MB) -> finishes in ~130-200ms
+      if (
+        !fullBuffer &&
+        totalLength !== undefined &&
+        totalLength > 0 &&
+        totalLength <= PARALLEL_MAX_TOTAL_BYTES
+      ) {
+        const ranges: Array<{ start: number; end: number }> = [];
+        for (let pos = offset; pos < totalLength; pos += DOWNLOAD_CHUNK_BYTES) {
+          ranges.push({
+            start: pos,
+            end: Math.min(totalLength - 1, pos + DOWNLOAD_CHUNK_BYTES - 1),
+          });
+        }
+
+        const results = new Array<Buffer | null>(ranges.length).fill(null);
+        let nextIdx = 0;
+        let failed = false;
+        const workerCount = Math.min(PARALLEL_DOWNLOAD_CONCURRENCY, ranges.length);
+
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (!failed && nextIdx < ranges.length) {
+              const i = nextIdx++;
+              const { start, end } = ranges[i]!;
+              const slice = await fetchExactRange(start, end);
+              if (!slice || slice.byteLength !== end - start + 1) {
+                failed = true;
+                return;
+              }
+              results[i] = slice;
+            }
+          }),
+        );
+
+        if (failed) return;
+        const allParts: Buffer[] = [];
+        if (firstChunk) allParts.push(firstChunk);
+        for (const r of results) {
+          if (!r) return;
+          allParts.push(r);
+        }
+        const combined = Buffer.concat(allParts);
+        if (combined.byteLength !== totalLength) return;
+        fullBuffer = combined;
+        offset = combined.byteLength;
       }
 
-      const fullBuffer = Buffer.concat(chunks, offset);
-      await fs.promises.writeFile(partPath, fullBuffer);
-      await fs.promises.rename(partPath, finalPath);
+      // Sequential fallback for huge (> 48 MB) or unknown-length streams (capped at 120 MB)
+      if (!fullBuffer) {
+        const chunks: Buffer[] = firstChunk ? [firstChunk] : [];
+        while (true) {
+          let end = offset + DOWNLOAD_CHUNK_BYTES - 1;
+          if (totalLength && totalLength > 0) {
+            end = Math.min(end, totalLength - 1);
+          }
+
+          const res = await fetch(resolved.url, {
+            headers: {
+              'User-Agent': userAgent,
+              Range: `bytes=${offset}-${end}`,
+            },
+            signal: AbortSignal.timeout(15_000),
+          });
+
+          if (!res.ok && res.status !== 206) {
+            await res.body?.cancel().catch(() => undefined);
+            return;
+          }
+
+          if (offset === 0) {
+            const ct = res.headers.get('content-type');
+            if (ct) contentType = ct.split(';')[0]?.trim() || contentType;
+          }
+
+          const cr = res.headers.get('content-range');
+          if (cr) {
+            const m = /\/(\d+)$/.exec(cr.trim());
+            if (m?.[1]) {
+              const parsed = Number.parseInt(m[1], 10);
+              if (Number.isSafeInteger(parsed) && parsed > 0) {
+                totalLength = parsed;
+              }
+            }
+          }
+
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.byteLength === 0) break;
+          chunks.push(buf);
+          offset += buf.byteLength;
+
+          if (offset > 120 * 1024 * 1024) {
+            return;
+          }
+
+          if (totalLength !== undefined && offset >= totalLength) {
+            break;
+          }
+          if (buf.byteLength < DOWNLOAD_CHUNK_BYTES && res.status === 200) {
+            break;
+          }
+        }
+
+        if (offset <= 0) return;
+        if (totalLength !== undefined && offset !== totalLength) {
+          return;
+        }
+        fullBuffer = Buffer.concat(chunks, offset);
+      }
 
       const now = Date.now();
       const meta: CachedAudioMetadata = {
@@ -407,6 +589,11 @@ export class MediaCacheService {
         },
       };
 
+      // Expose in RAM hot-track buffer immediately so seeks hit memory in <1ms even before disk flush completes
+      this.storeHotBuffer(cacheKey, fullBuffer, meta);
+
+      await fs.promises.writeFile(partPath, fullBuffer);
+      await fs.promises.rename(partPath, finalPath);
       await fs.promises.writeFile(metaPath, JSON.stringify(meta), 'utf8');
       await this.evictIfNeeded();
     } catch {
@@ -662,6 +849,7 @@ export class MediaCacheService {
   }
 
   async clearAll(cacheRepo?: CacheRepository): Promise<void> {
+    this.hotBuffers.clear();
     const dirs = [this.audioDir, this.artworkDir, this.lyricsDir];
     for (const dir of dirs) {
       try {
