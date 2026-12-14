@@ -1,0 +1,35 @@
+{
+  "name": "kaijin-re-zero",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Spotibai — Standalone Windows desktop music player & local Lavalink audio engine monorepo",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "setup": "tsx scripts/setup.ts",
+    "dev": "tsx scripts/dev.ts",
+    "build:jre": "tsx scripts/build-jre.ts",
+    "lavalink:local": "tsx infra/lavalink/run-local.ts",
+    "build:shared": "npm --workspace=@kaijin-re-zero/shared run build",
+    "build:kaijin": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run build",
+    "build:re-zero": "npm run build:shared && npm --workspace=@kaijin-re-zero/re-zero run build && npm --workspace=@kaijin-re-zero/re-zero run dist:win -- -c.electronVersion=45.6.1",
+    "dist": "tsx scripts/dist.ts",
+    "build": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run build && npm --workspace=@kaijin-re-zero/re-zero run build",
+    "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run typecheck && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
+    "stress": "tsx scripts/stress-test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "concurrently": "^10.1.0",
+    "dotenv": "^18.0.10",
+    "playwright-core": "^1.66.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

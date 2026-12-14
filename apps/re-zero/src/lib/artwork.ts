@@ -1,0 +1,105 @@
+import { resolveArtworkUrl } from './format';
+
+export interface ArtworkCandidate {
+  url: string;
+  cropLetterbox: boolean;
+}
+
+const YOUTUBE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+const YOUTUBE_THUMB_REGEX = /^\/(?:vi|vi_webp)\/([A-Za-z0-9_-]{11})(?:\/|$)/;
+
+function isYoutubeThumbHost(host: string): boolean {
+  return (
+    host === 'i.ytimg.com' ||
+    host === 'img.youtube.com' ||
+    /^i\d+\.ytimg\.com$/.test(host)
+  );
+}
+
+function buildYoutubeCascade(videoId: string): ArtworkCandidate[] {
+  return [
+    { url: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`, cropLetterbox: false },
+    { url: `https://i.ytimg.com/vi/${videoId}/sddefault.jpg`, cropLetterbox: true },
+    { url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, cropLetterbox: true },
+  ];
+}
+
+function pushUnique(
+  list: ArtworkCandidate[],
+  seen: Set<string>,
+  candidate: ArtworkCandidate,
+): void {
+  if (!candidate.url || seen.has(candidate.url)) return;
+  seen.add(candidate.url);
+  list.push(candidate);
+}
+
+export function getArtworkCandidates(
+  rawUrl: string | null | undefined,
+  bridgeUrl: string,
+  bridgeToken: string,
+  fallbackVideoId?: string | null,
+): ArtworkCandidate[] {
+  const candidates: ArtworkCandidate[] = [];
+  const seen = new Set<string>();
+  const validFallbackId =
+    fallbackVideoId && YOUTUBE_ID_REGEX.test(fallbackVideoId.trim())
+      ? fallbackVideoId.trim()
+      : null;
+
+  const resolved = resolveArtworkUrl(rawUrl, bridgeUrl, bridgeToken);
+  if (!resolved) {
+    if (validFallbackId) {
+      for (const item of buildYoutubeCascade(validFallbackId)) {
+        pushUnique(candidates, seen, item);
+      }
+    }
+    return candidates;
+  }
+
+  try {
+    const parsed = new URL(resolved);
+    const host = parsed.hostname.toLowerCase();
+
+    if (isYoutubeThumbHost(host)) {
+      const match = parsed.pathname.match(YOUTUBE_THUMB_REGEX);
+      const id = match?.[1] ?? validFallbackId;
+      if (id) {
+        for (const item of buildYoutubeCascade(id)) {
+          pushUnique(candidates, seen, item);
+        }
+        // Always keep the original track artworkUrl as the final fallback
+        // (for instance when signed ?sqp= params or custom filenames are used).
+        pushUnique(candidates, seen, { url: resolved, cropLetterbox: true });
+        return candidates;
+      }
+    }
+
+    pushUnique(candidates, seen, { url: resolved, cropLetterbox: false });
+
+    // If a non-ytimg HD source (e.g. lh3.googleusercontent.com) fails/expires,
+    // gracefully cascade to YouTube thumbnails when a video ID is known.
+    if (validFallbackId && (host === 'lh3.googleusercontent.com' || host === 'yt3.ggpht.com')) {
+      for (const item of buildYoutubeCascade(validFallbackId)) {
+        pushUnique(candidates, seen, item);
+      }
+    }
+
+    return candidates;
+  } catch {
+    pushUnique(candidates, seen, { url: resolved, cropLetterbox: false });
+    if (validFallbackId) {
+      for (const item of buildYoutubeCascade(validFallbackId)) {
+        pushUnique(candidates, seen, item);
+      }
+    }
+    return candidates;
+  }
+}
+
+export function isYoutubePlaceholderImage(
+  naturalWidth: number,
+  naturalHeight: number,
+): boolean {
+  return naturalWidth <= 120 && naturalHeight <= 90;
+}

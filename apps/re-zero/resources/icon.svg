@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="116" fill="#111111"/>
+  <!-- Minimalist geometric R / RZ monogram -->
+  <!-- Vertical stem + upper bowl of R -->
+  <path d="M138 124H262C314 124 352 158 352 208C352 250 326 280 282 289L368 388H298L222 294H192V388H138V124ZM192 172V246H256C282 246 298 231 298 209C298 187 282 172 256 172H192Z" fill="#FFFFFF"/>
+  <!-- Subtle precision geometric slash / Z accent dot -->
+  <rect x="336" y="124" width="38" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.28"/>
+</svg>

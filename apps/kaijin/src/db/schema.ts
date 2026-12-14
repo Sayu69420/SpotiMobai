@@ -1,0 +1,188 @@
+import { sql } from 'drizzle-orm';
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+export const listeningHistory = sqliteTable(
+  'listening_history',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    guildId: text('guild_id'),
+    trackIdentifier: text('track_identifier').notNull(),
+    trackEncoded: text('track_encoded').notNull(),
+    title: text('title').notNull(),
+    author: text('author').notNull(),
+    durationMs: integer('duration_ms').notNull().default(0),
+    uri: text('uri'),
+    artworkUrl: text('artwork_url'),
+    source: text('source').notNull(),
+    localPath: text('local_path'),
+    requesterId: text('requester_id'),
+    requesterName: text('requester_name'),
+    requesterOrigin: text('requester_origin').notNull().default('app'),
+    listenedMs: integer('listened_ms').notNull().default(0),
+    countedPlay: integer('counted_play').notNull().default(0),
+    playSessionId: text('play_session_id'),
+    isLegacy: integer('is_legacy').notNull().default(0),
+    playedAt: text('played_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index('idx_history_played_at').on(table.playedAt),
+    index('idx_history_identifier_played_at').on(table.trackIdentifier, table.playedAt),
+    index('idx_history_author').on(table.author),
+  ],
+);
+
+export const favorites = sqliteTable(
+  'favorites',
+  {
+    trackIdentifier: text('track_identifier').primaryKey(),
+    trackEncoded: text('track_encoded').notNull(),
+    title: text('title').notNull(),
+    author: text('author').notNull(),
+    durationMs: integer('duration_ms').notNull().default(0),
+    uri: text('uri'),
+    artworkUrl: text('artwork_url'),
+    source: text('source').notNull(),
+    localPath: text('local_path'),
+    favoritedAt: text('favorited_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('idx_favorites_favorited_at').on(table.favoritedAt)],
+);
+
+export const playlists = sqliteTable('playlists', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  description: text('description'),
+  coverUrl: text('cover_url'),
+  sourceUrl: text('source_url'),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const playlistTracks = sqliteTable(
+  'playlist_tracks',
+  {
+    id: text('id').primaryKey(),
+    playlistId: text('playlist_id')
+      .notNull()
+      .references(() => playlists.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+    trackIdentifier: text('track_identifier').notNull(),
+    trackEncoded: text('track_encoded').notNull(),
+    title: text('title').notNull(),
+    author: text('author').notNull(),
+    durationMs: integer('duration_ms').notNull().default(0),
+    uri: text('uri'),
+    artworkUrl: text('artwork_url'),
+    source: text('source').notNull(),
+    localPath: text('local_path'),
+    addedAt: text('added_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('idx_playlist_tracks_order').on(table.playlistId, table.position)],
+);
+
+export const eqPresets = sqliteTable('eq_presets', {
+  name: text('name').primaryKey(),
+  bandsJson: text('bands_json').notNull(),
+  isBuiltin: integer('is_builtin').notNull().default(0),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const guildSettings = sqliteTable('guild_settings', {
+  guildId: text('guild_id').primaryKey(),
+  volume: integer('volume').notNull().default(80),
+  loopMode: text('loop_mode').notNull().default('off'),
+  autoplay: integer('autoplay').notNull().default(1),
+  stay247: integer('stay_247').notNull().default(0),
+  eqPreset: text('eq_preset').notNull().default('flat'),
+  eqBandsJson: text('eq_bands_json'),
+  activeFiltersJson: text('active_filters_json').notNull().default('[]'),
+  lastVoiceChannelId: text('last_voice_channel_id'),
+  lastTextChannelId: text('last_text_channel_id'),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const queueSnapshots = sqliteTable('queue_snapshots', {
+  guildId: text('guild_id').primaryKey(),
+  voiceChannelId: text('voice_channel_id'),
+  textChannelId: text('text_channel_id'),
+  currentTrackJson: text('current_track_json'),
+  upcomingJson: text('upcoming_json').notNull().default('[]'),
+  previousJson: text('previous_json').notNull().default('[]'),
+  positionMs: integer('position_ms').notNull().default(0),
+  loopMode: text('loop_mode').notNull().default('off'),
+  volume: integer('volume').notNull().default(80),
+  filtersJson: text('filters_json'),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const trackVolumes = sqliteTable('track_volumes', {
+  trackIdentifier: text('track_identifier').primaryKey(),
+  volume: integer('volume').notNull(),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const dailyMixCache = sqliteTable('daily_mix_cache', {
+  dateKey: text('date_key').primaryKey(),
+  subtitle: text('subtitle').notNull(),
+  seedArtistsJson: text('seed_artists_json').notNull().default('[]'),
+  tracksJson: text('tracks_json').notNull().default('[]'),
+  generatedAt: text('generated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const localCache = sqliteTable(
+  'local_cache',
+  {
+    cacheKey: text('cache_key').primaryKey(),
+    namespace: text('namespace').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    expiresAt: integer('expires_at').notNull(),
+    lastAccessedAt: integer('last_accessed_at').notNull(),
+  },
+  (table) => [
+    index('idx_local_cache_ns_access').on(table.namespace, table.lastAccessedAt),
+    index('idx_local_cache_expires').on(table.expiresAt),
+  ],
+);
+
+export const schema = {
+  listeningHistory,
+  favorites,
+  playlists,
+  playlistTracks,
+  eqPresets,
+  guildSettings,
+  appSettings,
+  queueSnapshots,
+  trackVolumes,
+  dailyMixCache,
+  localCache,
+};
