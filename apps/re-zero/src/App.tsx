@@ -17,6 +17,7 @@ import { TopBar } from './components/TopBar';
 import { TrackContextMenu } from './components/TrackContextMenu';
 import { resolveArtworkUrl } from './lib/format';
 import { localAudioEngine } from './lib/localAudioEngine';
+import { MediaSessionController } from './lib/mediaSessionController';
 import { useConnectionStore } from './store/useConnectionStore';
 import { usePlayerStore } from './store/usePlayerStore';
 import {
@@ -351,11 +352,16 @@ const MainShellApp: React.FC = () => {
 
     const handleBackendStatus = (status: BackendBootStatus) => {
       setBackendStatus(status);
-      // Immediately align bridge/socket readiness when strict Lavalink gate passes
-      if (status.stage === 'connected') {
-        const conn = useConnectionStore.getState();
-        if (conn.initialized && (conn.status !== 'connected' || !conn.bridgeSettings?.lavalinkConnected)) {
-          void conn.connectBridge();
+      const conn = useConnectionStore.getState();
+      if (status.audioEngine) {
+        conn.setAudioEngineStatus(status.audioEngine);
+      }
+      if (status.stage === 'ready' || status.stage === 'offline') {
+        const urlChanged = Boolean(
+          status.bridgeUrl && status.bridgeUrl !== conn.preferences.bridgeUrl,
+        );
+        if (conn.initialized && (conn.status !== 'connected' || urlChanged)) {
+          void conn.connectBridge(status.bridgeUrl || undefined);
         }
       }
     };
@@ -458,6 +464,98 @@ const MainShellApp: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [isWindowHidden, isLowPowerMode]);
 
+  // Mount Windows Media Session / SMTC controller driven directly by usePlayerStore
+  useEffect(() => {
+    const controller = new MediaSessionController({
+      defaultAlbum: 'Spotibai',
+      handlers: {
+        play: () => void usePlayerStore.getState().playPlayback(),
+        pause: () => void usePlayerStore.getState().pausePlayback(),
+        previoustrack: () => void usePlayerStore.getState().previousTrack(),
+        nexttrack: () => void usePlayerStore.getState().skipTrack(),
+        seekto: (positionMs) => void usePlayerStore.getState().seekTo(positionMs),
+        stop: () => void usePlayerStore.getState().stopPlayback(),
+      },
+    });
+
+    let lastTrackKey = '';
+    let lastStatus = '';
+    let lastRate = 1;
+    let lastDuration = 0;
+    let lastPosBucket = -1;
+    let lastSyncedPosMs = -1;
+
+    const syncNow = () => {
+      const ps = usePlayerStore.getState();
+      const conn = useConnectionStore.getState();
+      const track = ps.player.currentTrack;
+      const status = ps.player.status;
+      const rate = ps.speedFx.speed || 1;
+      const enginePosMs = track ? localAudioEngine.getPositionMs() : 0;
+      const positionMs = enginePosMs > 0 ? enginePosMs : ps.player.positionMs || 0;
+      const durationMs =
+        (track ? localAudioEngine.getDurationMs() : 0) ||
+        ps.player.durationMs ||
+        track?.durationMs ||
+        0;
+
+      const resolvedArt = track
+        ? resolveArtworkUrl(
+            track.artworkUrl,
+            conn.preferences.bridgeUrl,
+            conn.preferences.bridgeToken,
+          )
+        : null;
+      const trackKey = `${track?.identifier ?? ''}|${resolvedArt ?? ''}`;
+      const posBucket = Math.floor(positionMs / 1000);
+      const jumped = Math.abs(positionMs - lastSyncedPosMs) >= 1500;
+
+      if (
+        trackKey === lastTrackKey &&
+        status === lastStatus &&
+        rate === lastRate &&
+        durationMs === lastDuration &&
+        posBucket === lastPosBucket &&
+        !jumped
+      ) {
+        return;
+      }
+
+      lastTrackKey = trackKey;
+      lastStatus = status;
+      lastRate = rate;
+      lastDuration = durationMs;
+      lastPosBucket = posBucket;
+      lastSyncedPosMs = positionMs;
+
+      controller.sync({
+        track,
+        status,
+        positionMs,
+        durationMs,
+        playbackRate: rate,
+        artworkUrl: resolvedArt ?? track?.artworkUrl ?? null,
+      });
+    };
+
+    syncNow();
+    const unsubPlayer = usePlayerStore.subscribe(syncNow);
+    const unsubConn = useConnectionStore.subscribe((state, prev) => {
+      if (
+        state.preferences.bridgeUrl !== prev.preferences.bridgeUrl ||
+        state.preferences.bridgeToken !== prev.preferences.bridgeToken
+      ) {
+        syncNow();
+      }
+    });
+
+    return () => {
+      unsubPlayer();
+      unsubConn();
+      controller.destroy();
+    };
+  }, []);
+
   // Wire Windows System Tray & Global Hotkey actions -> playback & mini-player
   useEffect(() => {
     const handleMediaAction = (action: MediaAction) => {
@@ -548,7 +646,7 @@ const MainShellApp: React.FC = () => {
       case 'artist':
         return <ArtistView artistName={currentRoute.artistName} />;
       case 'settings':
-        return <SettingsView />;
+        return <SettingsView initialSection={currentRoute.section} />;
       case 'home':
       default:
         return <HomeView />;

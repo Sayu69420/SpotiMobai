@@ -176,30 +176,30 @@
   background-color: rgba(22, 22, 27, 0.92);
 }
 
-/* Dedicated frameless transparent Startup Splash window surface */
+/* Dedicated frameless transparent compact Startup Splash window surface (300x350 / 300x460) */
 .rz-splash-card {
-  background-color: rgba(252, 252, 254, 0.97);
+  background-color: rgba(250, 251, 253, 0.985);
   background-clip: padding-box;
-  border: 1px solid rgba(17, 17, 22, 0.1);
+  border: 1px solid rgba(17, 17, 22, 0.09);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 10px 24px -8px rgba(0, 0, 0, 0.22),
+    0 10px 22px -6px rgba(0, 0, 0, 0.18),
     0 2px 6px -1px rgba(0, 0, 0, 0.08);
 }
 
 .dark .rz-splash-card,
 [data-theme="glass-dark"] .rz-splash-card {
-  background-color: rgba(18, 18, 22, 0.96);
-  border-color: rgba(255, 255, 255, 0.12);
+  background-color: #16161a;
+  border-color: rgba(255, 255, 255, 0.09);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 10px 26px -8px rgba(0, 0, 0, 0.62),
-    0 2px 8px -2px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 26px -6px rgba(0, 0, 0, 0.62),
+    0 2px 8px -2px rgba(0, 0, 0, 0.38);
 }
 
 [data-theme="glass-light"] .rz-splash-card {
-  background-color: rgba(250, 250, 254, 0.93);
-  border-color: rgba(255, 255, 255, 0.72);
+  background-color: rgba(250, 251, 253, 0.96);
+  border-color: rgba(17, 17, 22, 0.1);
 }
 
 /* Dedicated frameless transparent Mini Player pill surface */
@@ -228,29 +228,68 @@
   border-color: rgba(255, 255, 255, 0.75);
 }
 
-@keyframes rz-splash-breathe {
+/* Silky 60 FPS GPU-only liquid-pulse ambient halo for Startup Splash */
+@keyframes rz-splash-halo-pulse {
   0%,
   100% {
-    opacity: 0.75;
-    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.48;
+    transform: translate3d(0, 0, 0) scale(0.94);
   }
   50% {
-    opacity: 1;
-    transform: translate3d(0, 2px, 0) scale(1.08);
+    opacity: 0.88;
+    transform: translate3d(0, 0, 0) scale(1.1);
   }
 }
 
-.rz-splash-aura {
-  animation: rz-splash-breathe 3.6s ease-in-out infinite;
+@keyframes rz-splash-ring-ripple {
+  0% {
+    opacity: 0.42;
+    transform: translate3d(0, 0, 0) scale(0.94);
+  }
+  70% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.42);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.42);
+  }
+}
+
+@keyframes rz-splash-sheen-slide {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.rz-splash-halo {
+  animation: rz-splash-halo-pulse 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   will-change: transform, opacity;
 }
 
-.rz-perf-mode .rz-splash-aura {
+.rz-splash-ring {
+  animation: rz-splash-ring-ripple 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.rz-splash-sheen {
+  animation: rz-splash-sheen-slide 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform;
+}
+
+.rz-perf-mode .rz-splash-halo,
+.rz-perf-mode .rz-splash-ring,
+.rz-perf-mode .rz-splash-sheen {
   animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rz-splash-aura {
+  .rz-splash-halo,
+  .rz-splash-ring,
+  .rz-splash-sheen {
     animation: none !important;
   }
 }

@@ -2,6 +2,7 @@ appId: com.kaijin.spotibai
 productName: Spotibai
 copyright: Copyright © 2026 Spotibai Contributors
 electronVersion: "45.6.1"
+npmRebuild: false
 directories:
   output: ../../dist
   buildResources: resources
@@ -11,14 +12,10 @@ files:
   - resources/**
   - package.json
 extraResources:
-  - from: dist-backend
-    to: backend
-  - from: ../../infra/lavalink/.bin/Lavalink.jar
-    to: lavalink/Lavalink.jar
-  - from: ../../infra/lavalink/application.yml
-    to: lavalink/application.yml
-  - from: ../../infra/lavalink/jre
-    to: lavalink/jre
+  - from: dist-vendor
+    to: vendor
+  - from: ../../infra/bin/yt-dlp.exe
+    to: bin/yt-dlp.exe
 asar: true
 win:
   icon: resources/icon.ico

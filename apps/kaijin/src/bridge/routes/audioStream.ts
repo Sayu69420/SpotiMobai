@@ -1,28 +1,27 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { SearchSource } from '@kaijin-re-zero/shared';
-import type { CacheRepository } from '../../db/repositories/cacheRepo.js';
 import {
-  extractYoutubeVideoId,
-  resolveYoutubeAudioStreamFast,
-  type ResolvedDirectStream,
-} from '../../services/fastYoutubeService.js';
+  parseCanonicalTrackId,
+  type SearchSource,
+  type Track,
+} from '@kaijin-re-zero/shared';
+import type { AudioSourceService } from '../../audio/audioSourceService.js';
+import {
+  HlsAssembler,
+  HlsUpstreamError,
+  type HlsAssembledAsset,
+} from '../../audio/hlsAssembler.js';
+import type { PreferAudioFormat, ResolvedAudioStream } from '../../audio/types.js';
 import type { LocalMusicService } from '../../services/localMusicService.js';
 import type { MediaCacheService } from '../../services/mediaCacheService.js';
 import { badRequest, notFound, serviceUnavailable } from '../../utils/errors.js';
 import { createLogger } from '../../utils/logger.js';
 
-const execFileAsync = promisify(execFile);
 const log = createLogger('bridge:audio-stream');
 
-const STREAM_URL_CACHE_TTL_MS = 25 * 60 * 1000;
-const STREAM_KEY_PREFIX = 'stream_v5::';
-const MAX_MEM_STREAMS = 200;
 const UPSTREAM_CHUNK_BYTES = 512 * 1024;
 const PER_CHUNK_TIMEOUT_MS = 12_000;
 const RETRY_BACKOFF_MS = [200, 500] as const;
@@ -39,8 +38,6 @@ const RETRYABLE_NET_CODES = new Set([
 ]);
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 
-export type PreferAudioFormat = 'opus' | 'aac';
-
 export interface AudioStreamMeta {
   codec: string | null;
   bitrateKbps: number | null;
@@ -50,16 +47,26 @@ export interface AudioStreamMeta {
   contentLength: number | null;
 }
 
-interface CachedStreamEntry extends ResolvedDirectStream {
-  expiresAt: number;
-}
+const MIME_BY_EXT: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.webm': 'audio/webm',
+};
 
-const memStreamCache = new Map<string, CachedStreamEntry>();
-const inFlightResolves = new Map<string, Promise<ResolvedDirectStream>>();
-
-function makeStreamCacheKey(targetUri: string, prefer: PreferAudioFormat): string {
-  return `${targetUri}::${prefer}`;
-}
+const VALID_SOURCES = new Set<SearchSource>([
+  'ytmusic',
+  'youtube',
+  'soundcloud',
+  'spotify',
+  'bandcamp',
+  'local',
+  'url',
+]);
 
 function normalizePrefer(raw?: string): PreferAudioFormat {
   return raw === 'aac' ? 'aac' : 'opus';
@@ -67,40 +74,6 @@ function normalizePrefer(raw?: string): PreferAudioFormat {
 
 function isRefreshRequested(raw?: string): boolean {
   return raw === '1' || raw === 'true';
-}
-
-function getMemCachedStream(cacheKey: string): ResolvedDirectStream | null {
-  const entry = memStreamCache.get(cacheKey);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    memStreamCache.delete(cacheKey);
-    return null;
-  }
-  // Refresh LRU order
-  memStreamCache.delete(cacheKey);
-  memStreamCache.set(cacheKey, entry);
-  const { expiresAt: _expiresAt, ...rest } = entry;
-  return { ...rest };
-}
-
-function setMemCachedStream(cacheKey: string, value: ResolvedDirectStream): void {
-  if (memStreamCache.has(cacheKey)) {
-    memStreamCache.delete(cacheKey);
-  } else if (memStreamCache.size >= MAX_MEM_STREAMS) {
-    const oldest = memStreamCache.keys().next().value;
-    if (oldest !== undefined) memStreamCache.delete(oldest);
-  }
-  memStreamCache.set(cacheKey, {
-    ...value,
-    expiresAt: Date.now() + STREAM_URL_CACHE_TTL_MS,
-  });
-}
-
-function evictStreamCache(cacheKey: string, cacheRepo?: CacheRepository): void {
-  memStreamCache.delete(cacheKey);
-  if (cacheRepo) {
-    cacheRepo.delete('stream', `${STREAM_KEY_PREFIX}${cacheKey}`);
-  }
 }
 
 function buildBoundedRange(reqStart: number, reqEnd?: number, totalLength?: number): string {
@@ -121,17 +94,6 @@ function parseTotalFromContentRange(header: string | null): number | undefined {
   const total = Number.parseInt(match[1], 10);
   return Number.isSafeInteger(total) && total > 0 ? total : undefined;
 }
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.mp3': 'audio/mpeg',
-  '.flac': 'audio/flac',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.webm': 'audio/webm',
-};
 
 function getMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -172,10 +134,6 @@ function inferLocalAudioMeta(
       break;
     case '.ogg':
     case '.opus':
-      codec = 'Opus 48kHz';
-      bitrateKbps = 160;
-      sampleRate = 48000;
-      break;
     case '.webm':
       codec = 'Opus 48kHz';
       bitrateKbps = 160;
@@ -198,24 +156,7 @@ function inferLocalAudioMeta(
   };
 }
 
-function inferContentTypeFromUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    const mime = parsed.searchParams.get('mime');
-    if (mime && mime.startsWith('audio/')) {
-      return mime;
-    }
-    const ext = path.extname(parsed.pathname).toLowerCase();
-    if (ext && MIME_BY_EXT[ext]) {
-      return MIME_BY_EXT[ext];
-    }
-  } catch {
-    // Ignore malformed URL
-  }
-  return 'audio/webm';
-}
-
-function inferMetaFromResolvedStream(stream: ResolvedDirectStream): AudioStreamMeta {
+function inferMetaFromResolvedStream(stream: ResolvedAudioStream): AudioStreamMeta {
   const ct = (stream.contentType || 'audio/webm').toLowerCase();
   const isOpus = ct.includes('webm') || ct.includes('opus') || ct.includes('ogg');
   const isAac = ct.includes('mp4') || ct.includes('aac');
@@ -229,8 +170,8 @@ function inferMetaFromResolvedStream(stream: ResolvedDirectStream): AudioStreamM
   };
 }
 
-function setAudioMetaHeaders(reply: FastifyReply, meta: AudioStreamMeta): void {
-  reply.header('Accept-Ranges', 'bytes');
+function setAudioMetaHeaders(reply: FastifyReply, meta: AudioStreamMeta, acceptRanges = true): void {
+  reply.header('Accept-Ranges', acceptRanges ? 'bytes' : 'none');
   if (meta.codec) {
     reply.header('X-Audio-Codec', meta.codec);
   }
@@ -255,33 +196,50 @@ function isSafeChildPath(parentDir: string, candidatePath: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function resolveTargetUri(identifier?: string, uri?: string): string {
-  const trimmedUri = uri?.trim() || '';
-  if (trimmedUri && /^https?:\/\//i.test(trimmedUri)) {
-    return trimmedUri;
-  }
+function buildStreamTarget(
+  identifier?: string,
+  uri?: string,
+  source?: string,
+): { targetKey: string; diskCacheKey: string; canonicalTarget: string; resolvedSource?: SearchSource } | null {
   const trimmedId = identifier?.trim() || '';
-  if (/^[A-Za-z0-9_-]{11}$/.test(trimmedId)) {
-    return `https://www.youtube.com/watch?v=${trimmedId}`;
-  }
-  if (/^https?:\/\//i.test(trimmedId)) {
-    return trimmedId;
-  }
-  return '';
-}
+  const trimmedUri = uri?.trim() || '';
+  const parsedId = trimmedId ? parseCanonicalTrackId(trimmedId) : null;
+  const resolvedSource =
+    source && VALID_SOURCES.has(source as SearchSource)
+      ? (source as SearchSource)
+      : parsedId?.source ?? undefined;
 
-function isDirectAudioUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
-      return true;
-    }
-    const ext = path.extname(parsed.pathname).toLowerCase();
-    return Boolean(ext && MIME_BY_EXT[ext]);
-  } catch {
-    return false;
+  if (parsedId && parsedId.prefix && parsedId.prefix !== 'local') {
+    const diskKeyTarget = trimmedUri && /^https?:\/\//i.test(trimmedUri)
+      ? trimmedUri
+      : parsedId.canonicalId;
+    return {
+      targetKey: parsedId.canonicalId,
+      diskCacheKey: diskKeyTarget,
+      canonicalTarget: parsedId.canonicalId,
+      resolvedSource,
+    };
   }
+
+  if (trimmedUri && (/^https?:\/\//i.test(trimmedUri) || /^spotify:/i.test(trimmedUri))) {
+    return {
+      targetKey: trimmedUri,
+      diskCacheKey: trimmedUri,
+      canonicalTarget: trimmedUri,
+      resolvedSource,
+    };
+  }
+
+  if (trimmedId && /^https?:\/\//i.test(trimmedId)) {
+    return {
+      targetKey: trimmedId,
+      diskCacheKey: trimmedId,
+      canonicalTarget: trimmedId,
+      resolvedSource,
+    };
+  }
+
+  return null;
 }
 
 function isRetryableNetworkError(err: unknown, clientAborted: boolean): boolean {
@@ -296,7 +254,7 @@ function isRetryableNetworkError(err: unknown, clientAborted: boolean): boolean 
     return true;
   }
   if (e.cause && typeof e.cause === 'object') {
-    const c = e.cause as { code?: string; name?: string; message?: string };
+    const c = e.cause as { code?: string; name?: string };
     if (typeof c.code === 'string' && RETRYABLE_NET_CODES.has(c.code)) {
       return true;
     }
@@ -334,158 +292,6 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function resolveRemoteAudioUrl(
-  targetUri: string,
-  opts: {
-    cacheRepo?: CacheRepository;
-    prefer?: PreferAudioFormat;
-    bypassCache?: boolean;
-    forceRefreshVisitorData?: boolean;
-    forceYtDlp?: boolean;
-  } = {},
-): Promise<ResolvedDirectStream> {
-  const prefer = opts.prefer ?? 'opus';
-  const cacheKey = makeStreamCacheKey(targetUri, prefer);
-
-  if (!opts.bypassCache) {
-    const memHit = getMemCachedStream(cacheKey);
-    if (memHit) return memHit;
-
-    const dbCached = opts.cacheRepo?.get<ResolvedDirectStream>(
-      'stream',
-      `${STREAM_KEY_PREFIX}${cacheKey}`,
-    );
-    if (dbCached?.url) {
-      const normalized: ResolvedDirectStream = {
-        ...dbCached,
-        userAgent: dbCached.userAgent || DEFAULT_UA,
-        contentType: dbCached.contentType || 'audio/webm',
-        ...(typeof dbCached.contentLength === 'number' && dbCached.contentLength > 0
-          ? { contentLength: dbCached.contentLength }
-          : {}),
-      };
-      setMemCachedStream(cacheKey, normalized);
-      return normalized;
-    }
-  }
-
-  const existingFlight = !opts.bypassCache ? inFlightResolves.get(cacheKey) : undefined;
-  if (existingFlight) {
-    return existingFlight;
-  }
-
-  const work = (async (): Promise<ResolvedDirectStream> => {
-    // 0. Direct audio URLs (including local test servers & direct CDN audio files)
-    const videoId = extractYoutubeVideoId(targetUri);
-    if (!videoId && isDirectAudioUrl(targetUri)) {
-      const contentType = inferContentTypeFromUrl(targetUri);
-      const isOpus = contentType.includes('webm') || contentType.includes('opus');
-      const isAac = contentType.includes('mp4') || contentType.includes('aac');
-      const direct: ResolvedDirectStream = {
-        url: targetUri,
-        userAgent: DEFAULT_UA,
-        contentType,
-        codec: isOpus ? 'Opus 48kHz' : isAac ? 'AAC' : contentType,
-        bitrateKbps: isOpus ? 160 : isAac ? 128 : undefined,
-        sampleRate: isOpus ? 48000 : 44100,
-        loudnessDb: null,
-        clientName: 'DIRECT',
-      };
-      setMemCachedStream(cacheKey, direct);
-      return direct;
-    }
-
-    // 1. Fast pure-Node InnerTube resolver (VISIONOS -> ANDROID_VR -> ANDROID_SDKLESS)
-    if (videoId && !opts.forceYtDlp) {
-      const fast = await resolveYoutubeAudioStreamFast(videoId, {
-        preferFormat: prefer,
-        forceRefreshVisitorData: opts.forceRefreshVisitorData,
-      });
-      if (fast) {
-        setMemCachedStream(cacheKey, fast);
-        opts.cacheRepo?.set(
-          'stream',
-          `${STREAM_KEY_PREFIX}${cacheKey}`,
-          fast,
-          STREAM_URL_CACHE_TTL_MS,
-        );
-        return fast;
-      }
-    }
-
-    // 2. Fallback to yt-dlp (supports both Opus/WebM and AAC/M4A)
-    const ytdlpFormat =
-      prefer === 'aac'
-        ? 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=webm]/bestaudio'
-        : 'bestaudio[acodec=opus][ext=webm]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio';
-    try {
-      const { stdout } = await execFileAsync(
-        'yt-dlp',
-        [
-          '--no-playlist',
-          '--no-warnings',
-          '--no-check-certificates',
-          '--extractor-args',
-          'youtube:player_client=visionos,android_vr,android_sdkless',
-          '--force-ipv4',
-          '-f',
-          ytdlpFormat,
-          '-g',
-          targetUri,
-        ],
-        { timeout: 18_000, maxBuffer: 1024 * 1024, windowsHide: true },
-      );
-      const directUrl = stdout
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => /^https?:\/\//i.test(l));
-
-      if (!directUrl) {
-        throw new Error('yt-dlp returned no playable audio stream URL');
-      }
-
-      const contentType = inferContentTypeFromUrl(directUrl);
-      const isOpus = contentType.includes('webm') || contentType.includes('opus');
-      const isAac = contentType.includes('mp4') || contentType.includes('aac');
-      const resolved: ResolvedDirectStream = {
-        url: directUrl,
-        userAgent: DEFAULT_UA,
-        contentType,
-        codec: isOpus ? 'Opus 48kHz' : isAac ? 'AAC' : contentType,
-        sampleRate: isOpus ? 48000 : 44100,
-        bitrateKbps: isOpus ? 160 : isAac ? 128 : undefined,
-        loudnessDb: null,
-        clientName: 'YT_DLP',
-      };
-      setMemCachedStream(cacheKey, resolved);
-      opts.cacheRepo?.set(
-        'stream',
-        `${STREAM_KEY_PREFIX}${cacheKey}`,
-        resolved,
-        STREAM_URL_CACHE_TTL_MS,
-      );
-      return resolved;
-    } catch (err) {
-      log.warn(`Failed to resolve audio stream for ${targetUri}:`, err);
-      throw serviceUnavailable(
-        'Could not resolve direct audio stream. Ensure yt-dlp is installed on PATH.',
-        'AUDIO_STREAM_RESOLVE_FAILED',
-      );
-    }
-  })();
-
-  if (!opts.bypassCache) {
-    inFlightResolves.set(cacheKey, work);
-  }
-  try {
-    return await work;
-  } finally {
-    if (inFlightResolves.get(cacheKey) === work) {
-      inFlightResolves.delete(cacheKey);
-    }
-  }
-}
-
 function findLocalAudioFile(
   localMusicService: LocalMusicService,
   identifier?: string,
@@ -494,7 +300,7 @@ function findLocalAudioFile(
   const localCandidate = localPath || identifier || '';
   if (!localCandidate) return null;
 
-  const scanned = localMusicService.findByLavalinkIdentifier(localCandidate);
+  const scanned = localMusicService.findByIdentifier(localCandidate);
   if (scanned) {
     const full = path.resolve(localMusicService.getMusicDir(), scanned.relativePath);
     if (fs.existsSync(full)) {
@@ -516,31 +322,48 @@ export function registerAudioStreamRoutes(
   app: FastifyInstance,
   deps: {
     localMusicService: LocalMusicService;
-    cacheRepo?: CacheRepository;
+    audioSourceService: AudioSourceService;
     mediaCacheService?: MediaCacheService;
   },
 ): void {
-  // Background pre-resolution endpoint for instant Next/Skip & hover pre-warming
+  const hlsAssembler = new HlsAssembler();
+  const hlsDiskCacheInFlight = new Set<string>();
+  app.addHook('onClose', () => {
+    hlsAssembler.dispose();
+    hlsDiskCacheInFlight.clear();
+  });
+  // Background pre-resolution endpoint for instant (<250ms) Next/Skip & hover pre-warming
   app.post<{
     Body: {
-      tracks?: Array<{ identifier?: string; uri?: string; localPath?: string; prefer?: string }>;
+      track?: Partial<Track> & { prefer?: string };
+      tracks?: Array<Partial<Track> & { prefer?: string }>;
     };
   }>('/api/audio/prefetch', async (req) => {
-    const items = Array.isArray(req.body?.tracks) ? req.body.tracks.slice(0, 4) : [];
+    const list = req.body?.track
+      ? [req.body.track]
+      : Array.isArray(req.body?.tracks)
+        ? req.body.tracks.slice(0, 4)
+        : [];
     let queued = 0;
 
-    for (const item of items) {
-      if (item.localPath) continue;
-      const targetUri = resolveTargetUri(item.identifier, item.uri);
-      if (!targetUri) continue;
+    for (const item of list) {
+      if (item.localPath || item.source === 'local') continue;
+      const target = buildStreamTarget(item.identifier, item.uri ?? undefined, item.source);
+      if (!target) continue;
       const prefer = normalizePrefer(item.prefer);
-      const cacheKey = makeStreamCacheKey(targetUri, prefer);
-      if (getMemCachedStream(cacheKey) || inFlightResolves.has(cacheKey)) continue;
-      queued++;
-      void resolveRemoteAudioUrl(targetUri, {
-        cacheRepo: deps.cacheRepo,
+      deps.audioSourceService.preResolve(
+        {
+          identifier: item.identifier || target.canonicalTarget,
+          uri: item.uri ?? null,
+          source: target.resolvedSource ?? 'youtube',
+          title: item.title ?? '',
+          author: item.author ?? '',
+          durationMs: item.durationMs ?? 0,
+          isrc: item.isrc ?? null,
+        },
         prefer,
-      }).catch(() => undefined);
+      );
+      queued += 1;
     }
 
     return { queued };
@@ -555,9 +378,25 @@ export function registerAudioStreamRoutes(
       prefer?: string;
       refresh?: string;
       token?: string;
+      title?: string;
+      author?: string;
+      durationMs?: string;
+      isrc?: string;
+      source?: string;
     };
   }>('/api/audio/meta', async (req): Promise<AudioStreamMeta> => {
-    const { identifier, uri, localPath, prefer: rawPrefer, refresh: rawRefresh } = req.query ?? {};
+    const {
+      identifier,
+      uri,
+      localPath,
+      prefer: rawPrefer,
+      refresh: rawRefresh,
+      title,
+      author,
+      durationMs,
+      isrc,
+      source,
+    } = req.query ?? {};
 
     const localHit = findLocalAudioFile(deps.localMusicService, identifier, localPath);
     if (localHit) {
@@ -565,8 +404,8 @@ export function registerAudioStreamRoutes(
       return inferLocalAudioMeta(localHit.fullPath, stat.size, localHit.loudnessDb);
     }
 
-    const targetUri = resolveTargetUri(identifier, uri);
-    if (!targetUri) {
+    const target = buildStreamTarget(identifier, uri, source);
+    if (!target) {
       throw badRequest(
         'Provide a valid localPath, uri, or track identifier.',
         'INVALID_STREAM_TARGET',
@@ -575,11 +414,13 @@ export function registerAudioStreamRoutes(
 
     const prefer = normalizePrefer(rawPrefer);
     const forceRefresh = isRefreshRequested(rawRefresh);
-    const cacheKey = makeStreamCacheKey(targetUri, prefer);
+    const diskCacheKey = `${target.diskCacheKey}::${prefer}`;
+
     if (forceRefresh) {
-      evictStreamCache(cacheKey, deps.cacheRepo);
+      deps.audioSourceService.evictStream(target.canonicalTarget, prefer);
+      hlsAssembler.evict(diskCacheKey);
     } else if (deps.mediaCacheService) {
-      const diskHit = deps.mediaCacheService.getAudioEntry(cacheKey);
+      const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
       if (diskHit) {
         return {
           codec: diskHit.meta.codec,
@@ -592,12 +433,32 @@ export function registerAudioStreamRoutes(
       }
     }
 
-    const resolved = await resolveRemoteAudioUrl(targetUri, {
-      cacheRepo: deps.cacheRepo,
-      prefer,
-      bypassCache: forceRefresh,
-      forceRefreshVisitorData: forceRefresh,
-    });
+    const parsedDuration = durationMs ? Number.parseInt(durationMs, 10) : NaN;
+    let resolved: ResolvedAudioStream;
+    try {
+      resolved = await deps.audioSourceService.resolveStream(
+        {
+          identifier: target.canonicalTarget,
+          uri: uri ?? null,
+          source: target.resolvedSource ?? 'youtube',
+          title: title ?? '',
+          author: author ?? '',
+          durationMs: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 0,
+          isrc: isrc ?? null,
+        },
+        {
+          preferFormat: prefer,
+          bypassCache: forceRefresh,
+          forceRefreshVisitorData: forceRefresh,
+        },
+      );
+    } catch (err) {
+      log.warn(`Failed resolving audio metadata for ${target.canonicalTarget}:`, err);
+      throw serviceUnavailable(
+        'Could not resolve audio stream metadata.',
+        'AUDIO_STREAM_RESOLVE_FAILED',
+      );
+    }
 
     return inferMetaFromResolvedStream(resolved);
   });
@@ -615,6 +476,7 @@ export function registerAudioStreamRoutes(
       author?: string;
       artworkUrl?: string;
       durationMs?: string;
+      isrc?: string;
       source?: string;
     };
   }>('/api/audio/stream', async (req, reply) => {
@@ -629,6 +491,7 @@ export function registerAudioStreamRoutes(
       author: hintAuthor,
       artworkUrl: hintArtworkUrl,
       durationMs: hintDurationMs,
+      isrc: hintIsrc,
       source: hintSource,
     } = req.query ?? {};
 
@@ -669,11 +532,9 @@ export function registerAudioStreamRoutes(
       return reply.send(fs.createReadStream(localHit.fullPath));
     }
 
-    // 2. Remote URL fast resolution + bounded-range chunk proxy
-    // Never send open-ended Range (bytes=0-) or missing Range to googlevideo,
-    // which returns HTTP 403; bounded 512KB byte ranges return 206 reliably.
-    const targetUri = resolveTargetUri(identifier, uri);
-    if (!targetUri) {
+    // 2. Remote track/URL resolution via AudioSourceService (yt:, sc:, sp:, or direct URL)
+    const target = buildStreamTarget(identifier, uri, hintSource);
+    if (!target) {
       throw badRequest(
         'Provide a valid localPath, uri, or track identifier to stream.',
         'INVALID_STREAM_TARGET',
@@ -683,12 +544,13 @@ export function registerAudioStreamRoutes(
     const prefer = normalizePrefer(rawPrefer);
     const forceRefresh = isRefreshRequested(rawRefresh);
     const clientAttempt = rawAttempt ? Number.parseInt(rawAttempt, 10) : 0;
-    const cacheKey = makeStreamCacheKey(targetUri, prefer);
+    const diskCacheKey = `${target.diskCacheKey}::${prefer}`;
 
     if (forceRefresh) {
-      evictStreamCache(cacheKey, deps.cacheRepo);
+      deps.audioSourceService.evictStream(target.canonicalTarget, prefer);
+      hlsAssembler.evict(diskCacheKey);
     } else if (deps.mediaCacheService) {
-      const diskHit = deps.mediaCacheService.getAudioEntry(cacheKey);
+      const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
       if (diskHit) {
         try {
           const stat = fs.statSync(diskHit.filePath);
@@ -750,36 +612,179 @@ export function registerAudioStreamRoutes(
       }
     });
 
-    let resolved = await resolveRemoteAudioUrl(targetUri, {
-      cacheRepo: deps.cacheRepo,
-      prefer,
-      bypassCache: forceRefresh,
-      forceRefreshVisitorData: forceRefresh,
-    });
+    const parsedDuration = hintDurationMs ? Number.parseInt(hintDurationMs, 10) : NaN;
+    const trackTarget = {
+      identifier: target.canonicalTarget,
+      uri: uri ?? null,
+      source: target.resolvedSource ?? ('youtube' as SearchSource),
+      title: hintTitle ?? '',
+      author: hintAuthor ?? '',
+      durationMs: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 0,
+      isrc: hintIsrc ?? null,
+    };
+
+    let resolved: ResolvedAudioStream;
+    try {
+      resolved = await deps.audioSourceService.resolveStream(
+        trackTarget,
+        {
+          preferFormat: prefer,
+          bypassCache: forceRefresh,
+          forceRefreshVisitorData: forceRefresh,
+        },
+        requestAbort.signal,
+      );
+    } catch (err) {
+      log.warn(`Failed to resolve audio stream for ${target.canonicalTarget}:`, err);
+      throw serviceUnavailable(
+        'Could not resolve direct audio stream.',
+        'AUDIO_STREAM_RESOLVE_FAILED',
+      );
+    }
+
+    // 2a. HLS audio playlists (e.g. SoundCloud fMP4 AAC / MP3 HLS) -> assemble byte-addressable
+    // asset so Chromium <audio> receives Accept-Ranges: bytes, exact Content-Length, and HTTP 206
+    // Partial Content (preventing FFmpeg mov demuxer from truncating playback after segment 0 / ~10s).
+    if (resolved.isHls) {
+      let asset: HlsAssembledAsset | null = null;
+      let fellBackToNonHls = false;
+
+      for (let hlsAttempt = 0; hlsAttempt < 2; hlsAttempt += 1) {
+        try {
+          asset = await hlsAssembler.getOrAssemble(diskCacheKey, resolved.url, {
+            userAgent: resolved.userAgent || DEFAULT_UA,
+            contentType: resolved.contentType || 'audio/mp4',
+            signal: requestAbort.signal,
+            forceRefresh: forceRefresh || hlsAttempt > 0,
+          });
+          break;
+        } catch (err) {
+          if (requestAbort.signal.aborted) {
+            throw err;
+          }
+          const httpStatus = err instanceof HlsUpstreamError ? err.httpStatus : null;
+          if ((httpStatus === 403 || httpStatus === 410) && hlsAttempt === 0) {
+            log.warn('Upstream HLS returned retryable HTTP status, re-resolving stream', {
+              stage: 'bridge',
+              httpStatus,
+              target: target.canonicalTarget,
+            });
+            hlsAssembler.evict(diskCacheKey);
+            resolved = await deps.audioSourceService.handleStreamHttpFailure(
+              trackTarget,
+              httpStatus,
+              { preferFormat: prefer },
+              requestAbort.signal,
+            );
+            if (!resolved.isHls) {
+              fellBackToNonHls = true;
+              break;
+            }
+            continue;
+          }
+          throw notFound(
+            err instanceof Error ? err.message : 'Failed to assemble upstream HLS audio stream',
+            'UPSTREAM_STREAM_ERROR',
+          );
+        }
+      }
+
+      if (!fellBackToNonHls && asset) {
+        const total = asset.totalBytes;
+        const meta = inferMetaFromResolvedStream({
+          ...resolved,
+          contentLength: total,
+        });
+
+        // Persist assembled in-memory HLS track to disk cache once for instant <2ms replay & offline playback
+        if (
+          deps.mediaCacheService &&
+          !forceRefresh &&
+          asset.storage === 'memory' &&
+          !hlsDiskCacheInFlight.has(diskCacheKey)
+        ) {
+          hlsDiskCacheInFlight.add(diskCacheKey);
+          const bufferCopy = asset.buffer;
+          void deps.mediaCacheService
+            .putAudioBuffer(diskCacheKey, bufferCopy, {
+              contentType: asset.contentType,
+              codec: meta.codec,
+              bitrateKbps: meta.bitrateKbps,
+              sampleRate: meta.sampleRate,
+              itag: meta.itag,
+              loudnessDb: meta.loudnessDb,
+              track: {
+                identifier: identifier || target.canonicalTarget,
+                title: hintTitle,
+                author: hintAuthor,
+                artworkUrl: hintArtworkUrl,
+                durationMs:
+                  Number.isFinite(parsedDuration) && parsedDuration > 0
+                    ? parsedDuration
+                    : undefined,
+                uri: uri ?? target.canonicalTarget,
+                source: target.resolvedSource,
+              },
+            })
+            .catch((cacheErr) => {
+              log.debug('Background HLS disk cache write skipped:', cacheErr);
+            })
+            .finally(() => {
+              hlsDiskCacheInFlight.delete(diskCacheKey);
+            });
+        }
+
+        setAudioMetaHeaders(reply, meta, true);
+        reply.header('Content-Type', asset.contentType || 'audio/mp4');
+        reply.header('Cache-Control', 'private, max-age=3600');
+
+        const hlsRangeHeader = req.headers.range;
+        if (hlsRangeHeader) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(hlsRangeHeader.trim());
+          if (!match) {
+            reply.code(416).header('Content-Range', `bytes */${total}`).send();
+            return reply;
+          }
+          const start = match[1] ? Number(match[1]) : 0;
+          const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            start >= total ||
+            start > end
+          ) {
+            reply.code(416).header('Content-Range', `bytes */${total}`).send();
+            return reply;
+          }
+          const chunkSize = end - start + 1;
+          reply
+            .code(206)
+            .header('Content-Range', `bytes ${start}-${end}/${total}`)
+            .header('Content-Length', String(chunkSize));
+          if (asset.storage === 'memory') {
+            return reply.send(asset.buffer.subarray(start, end + 1));
+          }
+          return reply.send(fs.createReadStream(asset.filePath, { start, end }));
+        }
+
+        reply.code(200).header('Content-Length', String(total));
+        if (asset.storage === 'memory') {
+          return reply.send(asset.buffer);
+        }
+        return reply.send(fs.createReadStream(asset.filePath));
+      }
+    }
 
     if (deps.mediaCacheService && !forceRefresh) {
-      const parsedDuration = hintDurationMs ? Number.parseInt(hintDurationMs, 10) : NaN;
-      const validSources = new Set<SearchSource>([
-        'ytmusic',
-        'youtube',
-        'soundcloud',
-        'spotify',
-        'bandcamp',
-        'local',
-        'url',
-      ]);
-      const normalizedSource =
-        hintSource && validSources.has(hintSource as SearchSource)
-          ? (hintSource as SearchSource)
-          : undefined;
-      deps.mediaCacheService.cacheAudioInBackground(cacheKey, resolved, {
-        identifier: identifier || targetUri,
+      deps.mediaCacheService.cacheAudioInBackground(diskCacheKey, resolved, {
+        identifier: identifier || target.canonicalTarget,
         title: hintTitle,
         author: hintAuthor,
         artworkUrl: hintArtworkUrl,
         durationMs: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : undefined,
-        uri: targetUri,
-        source: normalizedSource,
+        uri: uri ?? target.canonicalTarget,
+        source: target.resolvedSource,
       });
     }
 
@@ -812,7 +817,6 @@ export function registerAudioStreamRoutes(
             const discoveredTotal = parseTotalFromContentRange(res.headers.get('content-range'));
             if (discoveredTotal && !resolved.contentLength) {
               resolved = { ...resolved, contentLength: discoveredTotal };
-              setMemCachedStream(cacheKey, resolved);
             }
             return res;
           }
@@ -827,10 +831,26 @@ export function registerAudioStreamRoutes(
             stage: 'bridge',
             httpStatus: res.status,
             range: currentRange,
-            targetUri,
+            target: target.canonicalTarget,
             attempt: retry + 1,
             clientAttempt,
           });
+
+          const backoffMs = RETRY_BACKOFF_MS[retry];
+          await delay(backoffMs, requestAbort.signal);
+
+          // Automatic 403/410 fresh re-resolution with yt-dlp.exe escalation on final retry
+          const isFinalAttempt = retry === RETRY_BACKOFF_MS.length - 1;
+          resolved = await deps.audioSourceService.handleStreamHttpFailure(
+            trackTarget,
+            res.status,
+            {
+              preferFormat: prefer,
+              forceYtDlp: isFinalAttempt || (res.status === 403 && resolved.sourceProvider !== 'direct'),
+            },
+            requestAbort.signal,
+          );
+          continue;
         } catch (err) {
           if (requestAbort.signal.aborted) {
             throw err;
@@ -841,7 +861,7 @@ export function registerAudioStreamRoutes(
               stage: 'bridge',
               httpStatus: null,
               range: currentRange,
-              targetUri,
+              target: target.canonicalTarget,
               attempt: retry + 1,
               clientAttempt,
               error: err instanceof Error ? err.message : String(err),
@@ -852,7 +872,7 @@ export function registerAudioStreamRoutes(
             stage: 'bridge',
             httpStatus: null,
             range: currentRange,
-            targetUri,
+            target: target.canonicalTarget,
             attempt: retry + 1,
             clientAttempt,
             error: err instanceof Error ? err.message : String(err),
@@ -862,15 +882,18 @@ export function registerAudioStreamRoutes(
         const backoffMs = RETRY_BACKOFF_MS[retry];
         await delay(backoffMs, requestAbort.signal);
 
-        evictStreamCache(cacheKey, deps.cacheRepo);
+        deps.audioSourceService.evictStream(target.canonicalTarget, prefer);
         const isFinalAttempt = retry === RETRY_BACKOFF_MS.length - 1;
-        resolved = await resolveRemoteAudioUrl(targetUri, {
-          cacheRepo: deps.cacheRepo,
-          prefer,
-          bypassCache: true,
-          forceRefreshVisitorData: true,
-          forceYtDlp: isFinalAttempt,
-        });
+        resolved = await deps.audioSourceService.resolveStream(
+          trackTarget,
+          {
+            preferFormat: prefer,
+            bypassCache: true,
+            forceRefreshVisitorData: true,
+            forceYtDlp: isFinalAttempt && resolved.sourceProvider !== 'direct',
+          },
+          requestAbort.signal,
+        );
       }
 
       if (lastRes) return lastRes;
@@ -912,7 +935,7 @@ export function registerAudioStreamRoutes(
           stage: 'bridge',
           httpStatus: upstream.status,
           range: rangeHeader,
-          targetUri,
+          target: target.canonicalTarget,
           attempt: clientAttempt,
         });
         throw notFound(
@@ -949,7 +972,7 @@ export function registerAudioStreamRoutes(
         stage: 'bridge',
         httpStatus: firstChunk.status,
         range: buildBoundedRange(0, undefined, resolved.contentLength),
-        targetUri,
+        target: target.canonicalTarget,
         attempt: clientAttempt,
       });
       throw notFound(
@@ -985,6 +1008,7 @@ export function registerAudioStreamRoutes(
       return reply.send();
     }
 
+    const canonicalTarget = target.canonicalTarget;
     async function* streamBoundedChunks(): AsyncGenerator<Buffer, void, unknown> {
       let offset = 0;
 
@@ -1019,7 +1043,7 @@ export function registerAudioStreamRoutes(
           stage: 'bridge',
           httpStatus: firstChunk.status,
           range: `bytes=${offset}-`,
-          targetUri,
+          target: canonicalTarget,
           attempt: clientAttempt,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -1055,7 +1079,6 @@ export function registerAudioStreamRoutes(
               recovered = true;
               break;
             }
-            // Zero bytes returned
             break;
           } catch (err) {
             if (requestAbort.signal.aborted) return;
@@ -1064,7 +1087,7 @@ export function registerAudioStreamRoutes(
                 stage: 'bridge',
                 httpStatus: lastHttpStatus,
                 range: lastRange,
-                targetUri,
+                target: canonicalTarget,
                 attempt: chunkRetry + 1,
                 error: err instanceof Error ? err.message : String(err),
               });
@@ -1075,7 +1098,7 @@ export function registerAudioStreamRoutes(
               stage: 'bridge',
               httpStatus: lastHttpStatus,
               range: lastRange,
-              targetUri,
+              target: canonicalTarget,
               attempt: chunkRetry + 1,
               error: err instanceof Error ? err.message : String(err),
             });
@@ -1087,7 +1110,7 @@ export function registerAudioStreamRoutes(
             stage: 'bridge',
             httpStatus: lastHttpStatus,
             range: lastRange,
-            targetUri,
+            target: canonicalTarget,
             attempt: RETRY_BACKOFF_MS.length + 1,
           });
           break;

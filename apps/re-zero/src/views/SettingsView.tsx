@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   MAX_VOLUME,
+  type AudioEngineStatus,
   type CacheMaxSizeGb,
   type DiagnosticsSnapshot,
   type DoubleClickTrackAction,
@@ -9,27 +10,33 @@ import {
   type LogLevel,
   type LoudnessMode,
   type MediaCacheStats,
+  type SpotifyCredentialsResponse,
   type StartupPlaybackContext,
   type TexturePreset,
   type ThemeMode,
+  type YtDlpCheckUpdateResponse,
 } from '@kaijin-re-zero/shared';
 import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
   Server,
+  ShieldCheck,
   Smartphone,
   Speaker,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
 import {
   SolidActivityIcon,
   SolidDatabaseIcon,
@@ -199,6 +206,8 @@ function renderSectionIcon(id: SettingsSectionId): React.ReactNode {
       return <SolidPaletteIcon size={14} />;
     case 'desktop':
       return <SolidDesktopIcon size={14} />;
+    case 'sources':
+      return <Radio size={14} strokeWidth={2.2} />;
     case 'remote':
       return <SolidRemoteIcon size={14} />;
     case 'cache':
@@ -305,16 +314,22 @@ const SliderControl: React.FC<SliderControlProps> = ({
   );
 };
 
-export const SettingsView: React.FC = () => {
+interface SettingsViewProps {
+  initialSection?: SettingsSectionId;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) => {
   const preferences = useConnectionStore((s) => s.preferences);
   const status = useConnectionStore((s) => s.status);
   const lastError = useConnectionStore((s) => s.lastError);
+  const audioEngineStatus = useConnectionStore((s) => s.audioEngineStatus);
   const bridgeSettings = useConnectionStore((s) => s.bridgeSettings);
   const remoteStatus = useConnectionStore((s) => s.remoteStatus);
   const setRemoteStatus = useConnectionStore((s) => s.setRemoteStatus);
   const updatePreferences = useConnectionStore((s) => s.updatePreferences);
   const updateBridgeSettings = useConnectionStore((s) => s.updateBridgeSettings);
   const connectBridge = useConnectionStore((s) => s.connectBridge);
+  const refreshAudioEngineStatus = useConnectionStore((s) => s.refreshAudioEngineStatus);
 
   const localFilesCount = useLibraryStore((s) => s.localFiles.length);
   const localMusicDir = useLibraryStore((s) => s.localMusicDir);
@@ -335,8 +350,36 @@ export const SettingsView: React.FC = () => {
 
   const [bgUploading, setBgUploading] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('playback');
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    initialSection ?? 'playback',
+  );
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Sources & Audio Engine state
+  const [sourcesStatus, setSourcesStatus] = useState<AudioEngineStatus | null>(audioEngineStatus);
+  const [spotifyCredsStatus, setSpotifyCredsStatus] = useState<SpotifyCredentialsResponse | null>(
+    null,
+  );
+  const [spotifyClientId, setSpotifyClientId] = useState('');
+  const [spotifyClientSecret, setSpotifyClientSecret] = useState('');
+  const [showSpotifySecret, setShowSpotifySecret] = useState(false);
+  const [savingSpotify, setSavingSpotify] = useState(false);
+  const [ytDlpCheck, setYtDlpCheck] = useState<YtDlpCheckUpdateResponse | null>(null);
+  const [checkingYtDlp, setCheckingYtDlp] = useState(false);
+  const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
+  const [ytDlpFeedback, setYtDlpFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (audioEngineStatus) {
+      setSourcesStatus(audioEngineStatus);
+    }
+  }, [audioEngineStatus]);
 
   // Bridge & playback defaults form states
   const [bridgeUrlInput, setBridgeUrlInput] = useState(preferences.bridgeUrl);
@@ -455,6 +498,26 @@ export const SettingsView: React.FC = () => {
       setDefaultVolume(bridgeSettings.defaultVolume);
     }
   }, [bridgeSettings]);
+
+  // Fetch Sources & Spotify status when opening Sources section
+  useEffect(() => {
+    if (activeSection !== 'sources') return;
+    let active = true;
+    void refreshAudioEngineStatus().then((next) => {
+      if (active && next) setSourcesStatus(next);
+    });
+    if (status === 'connected') {
+      void apiClient
+        .getSpotifyCredentialsStatus()
+        .then((res) => {
+          if (active) setSpotifyCredsStatus(res);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      active = false;
+    };
+  }, [activeSection, status, refreshAudioEngineStatus]);
 
   // Fetch LAN Remote status when opening Remote section
   useEffect(() => {
@@ -691,6 +754,130 @@ export const SettingsView: React.FC = () => {
       window.setTimeout(() => setCopiedRemoteUrl(false), 2000);
     } catch {
       pushToast('error', 'Failed to copy Remote URL');
+    }
+  };
+
+  const handleSaveSpotifyCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = spotifyClientId.trim();
+    const secret = spotifyClientSecret.trim();
+    if (!id || !secret) {
+      pushToast('warning', 'Enter both Spotify Client ID and Client Secret');
+      return;
+    }
+    setSavingSpotify(true);
+    try {
+      const next = await apiClient.saveSpotifyCredentials({
+        clientId: id,
+        clientSecret: secret,
+      });
+      setSpotifyCredsStatus(next);
+      setSpotifyClientId('');
+      setSpotifyClientSecret('');
+      const refreshed = await refreshAudioEngineStatus();
+      if (refreshed) setSourcesStatus(refreshed);
+      void useConnectionStore.getState().checkHealth();
+      pushToast('success', 'Spotify credentials saved locally');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to save Spotify credentials',
+      );
+    } finally {
+      setSavingSpotify(false);
+    }
+  };
+
+  const handleClearSpotifyCredentials = async () => {
+    setSavingSpotify(true);
+    try {
+      const next = await apiClient.clearSpotifyCredentials();
+      setSpotifyCredsStatus(next);
+      setSpotifyClientId('');
+      setSpotifyClientSecret('');
+      const refreshed = await refreshAudioEngineStatus();
+      if (refreshed) setSourcesStatus(refreshed);
+      void useConnectionStore.getState().checkHealth();
+      pushToast('info', 'Spotify credentials cleared — using Public Links mode');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to clear Spotify credentials',
+      );
+    } finally {
+      setSavingSpotify(false);
+    }
+  };
+
+  const handleCheckYtDlpUpdate = async () => {
+    setCheckingYtDlp(true);
+    setYtDlpFeedback(null);
+    try {
+      const res =
+        status === 'connected'
+          ? await apiClient.checkYtDlpUpdate()
+          : window.reZero?.audioSource?.checkYtDlpUpdate
+            ? await window.reZero.audioSource.checkYtDlpUpdate()
+            : null;
+      if (!res) {
+        pushToast('warning', 'Audio engine is offline');
+        return;
+      }
+      setYtDlpCheck(res);
+      if (res.error) {
+        setYtDlpFeedback(res.error);
+      } else if (res.updateAvailable && res.latestVersion) {
+        setYtDlpFeedback(`Update available: ${res.latestVersion}`);
+      } else {
+        setYtDlpFeedback(
+          res.currentVersion
+            ? `Up to date (${res.currentVersion})`
+            : 'Audio engine is up to date',
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to check for updates';
+      setYtDlpFeedback(msg);
+      pushToast('error', msg);
+    } finally {
+      setCheckingYtDlp(false);
+    }
+  };
+
+  const handleUpdateYtDlp = async () => {
+    setUpdatingYtDlp(true);
+    setYtDlpFeedback(null);
+    try {
+      const res =
+        status === 'connected'
+          ? await apiClient.updateYtDlp()
+          : window.reZero?.audioSource?.updateYtDlp
+            ? await window.reZero.audioSource.updateYtDlp()
+            : null;
+      if (!res) {
+        pushToast('warning', 'Audio engine is offline');
+        return;
+      }
+      setYtDlpFeedback(res.message);
+      setYtDlpCheck((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentVersion: res.version ?? prev.currentVersion,
+              updateAvailable: false,
+              source: res.source,
+            }
+          : null,
+      );
+      const refreshed = await refreshAudioEngineStatus();
+      if (refreshed) setSourcesStatus(refreshed);
+      pushToast(res.updated ? 'success' : 'info', res.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Audio engine update failed';
+      setYtDlpFeedback(msg);
+      pushToast('error', msg);
+    } finally {
+      setUpdatingYtDlp(false);
     }
   };
 
@@ -965,7 +1152,7 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
           <span className="text-[10.5px] font-semibold tabular-nums text-[#6E6E73] dark:text-[#8E8E96]">
-            v1.0
+            v2.0
           </span>
         </div>
       </aside>
@@ -1673,8 +1860,8 @@ export const SettingsView: React.FC = () => {
                   <ToggleSwitch
                     checked={preferences.minimizeToTray}
                     onChange={(v) => void updatePreferences({ minimizeToTray: v })}
-                    label="Minimize to System Tray"
-                    description="Keep Spotibai running in the Windows tray when closing the window."
+                    label="Minimize to tray on close"
+                    description="Keep Spotibai running in the Windows system tray when closing the window."
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
@@ -1687,8 +1874,8 @@ export const SettingsView: React.FC = () => {
                   <ToggleSwitch
                     checked={preferences.keepBackendRunning}
                     onChange={(v) => void updatePreferences({ keepBackendRunning: v })}
-                    label="Keep Local Audio Server Running on Quit"
-                    description="Leave the local Kaijin bridge and Lavalink server running in the background after quitting."
+                    label="Keep Local Bridge Running on Quit"
+                    description="Leave the local Kaijin audio bridge running in the background after quitting."
                   />
                 </div>
 
@@ -1730,6 +1917,305 @@ export const SettingsView: React.FC = () => {
                 </div>
               </>
             )}
+
+            {/* ==================== SOURCES ==================== */}
+            {activeSection === 'sources' && (() => {
+              const effectiveSources = sourcesStatus ?? audioEngineStatus;
+              const spotifyIsConfigured = Boolean(
+                spotifyCredsStatus?.configured ??
+                  bridgeSettings?.spotifyConfigured ??
+                  effectiveSources?.spotifyMode === 'oauth',
+              );
+              const ytDlpSourceLabel = (() => {
+                switch (effectiveSources?.ytDlpSource) {
+                  case 'user':
+                    return 'User Updated';
+                  case 'bundled':
+                    return 'Bundled';
+                  case 'path':
+                    return 'System PATH';
+                  default:
+                    return 'Missing';
+                }
+              })();
+
+              return (
+                <>
+                  {/* Built-in Zero-Config Providers: YouTube Music & SoundCloud */}
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/12 text-rose-600 dark:bg-rose-400/14 dark:text-rose-300">
+                          <YouTubeMusicMark size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            YouTube Music
+                          </p>
+                          <p className="mt-0.5 text-[12px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
+                            Primary in-process <code className="font-mono text-[11px]">youtubei.js</code>{' '}
+                            engine for search, artist profiles, and 48 kHz Opus streaming. Zero setup
+                            required.
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          effectiveSources?.innertubeReady
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                            : effectiveSources?.ytDlpReady
+                              ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                              : 'bg-rose-500/12 text-rose-700 dark:text-rose-400'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            effectiveSources?.innertubeReady
+                              ? 'bg-emerald-500'
+                              : effectiveSources?.ytDlpReady
+                                ? 'bg-amber-400'
+                                : 'bg-rose-500'
+                          }`}
+                        />
+                        {effectiveSources?.innertubeReady
+                          ? 'Ready'
+                          : effectiveSources?.ytDlpReady
+                            ? 'Fallback'
+                            : 'Offline'}
+                      </span>
+                    </div>
+
+                    <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-500/12 text-orange-600 dark:bg-orange-400/14 dark:text-orange-300">
+                          <SoundCloudMark size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            SoundCloud
+                          </p>
+                          <p className="mt-0.5 text-[12px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
+                            Automatic public <code className="font-mono text-[11px]">client_id</code>{' '}
+                            discovery and self-refresh with progressive &amp; HLS audio fallback.
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          effectiveSources?.soundcloudReady
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-black/[0.06] text-[#55555B] dark:bg-white/[0.09] dark:text-[#A1A1AA]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            effectiveSources?.soundcloudReady ? 'bg-emerald-500' : 'bg-amber-400'
+                          }`}
+                        />
+                        {effectiveSources?.soundcloudReady ? 'Auto-Discovered' : 'Fallback Ready'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Spotify Optional Local OAuth Credentials */}
+                  <form
+                    onSubmit={(e) => void handleSaveSpotifyCredentials(e)}
+                    className={`${cardCls} flex flex-col gap-4`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300">
+                          <SpotifyMark size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            Spotify (Optional Credentials)
+                          </p>
+                          <p className="mt-0.5 text-[12px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
+                            Pasting <code className="font-mono text-[11px]">open.spotify.com</code>{' '}
+                            tracks, albums, and playlists works without setup. Add your own Spotify
+                            Client ID &amp; Secret locally to enable keyword search and exact ISRC
+                            matching.
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          spotifyIsConfigured
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-black/[0.06] text-[#55555B] dark:bg-white/[0.09] dark:text-[#A1A1AA]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            spotifyIsConfigured ? 'bg-emerald-500' : 'bg-[#8E8E96]'
+                          }`}
+                        />
+                        {spotifyIsConfigured ? 'OAuth Active' : 'Public Links'}
+                      </span>
+                    </div>
+
+                    {spotifyIsConfigured && spotifyCredsStatus?.clientIdPreview && (
+                      <div className="flex items-center gap-2 rounded-xl bg-emerald-500/[0.07] px-3 py-2 text-[12px] text-emerald-800 dark:text-emerald-300">
+                        <ShieldCheck size={14} className="shrink-0" />
+                        <span>
+                          Stored locally for Client ID{' '}
+                          <code className="font-mono font-semibold">
+                            {spotifyCredsStatus.clientIdPreview}
+                          </code>
+                          . Secret is never exposed back to the UI.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11.5px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
+                          Client ID
+                        </span>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={spotifyClientId}
+                          onChange={(e) => setSpotifyClientId(e.target.value)}
+                          placeholder={
+                            spotifyIsConfigured
+                              ? 'Enter new Client ID to replace…'
+                              : 'Spotify Developer Client ID'
+                          }
+                          className="h-9 rounded-xl border border-black/[0.08] bg-white px-3 text-[12.5px] outline-none focus:border-black/25 dark:border-white/[0.1] dark:bg-[#1E1E22] dark:focus:border-white/25"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11.5px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
+                          Client Secret
+                        </span>
+                        <div className="relative">
+                          <input
+                            type={showSpotifySecret ? 'text' : 'password'}
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={spotifyClientSecret}
+                            onChange={(e) => setSpotifyClientSecret(e.target.value)}
+                            placeholder={
+                              spotifyIsConfigured
+                                ? 'Stored locally — enter to replace…'
+                                : 'Spotify Developer Client Secret'
+                            }
+                            className="h-9 w-full rounded-xl border border-black/[0.08] bg-white pl-3 pr-9 text-[12.5px] outline-none focus:border-black/25 dark:border-white/[0.1] dark:bg-[#1E1E22] dark:focus:border-white/25"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSpotifySecret((v) => !v)}
+                            aria-label={showSpotifySecret ? 'Hide client secret' : 'Show client secret'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-[#6E6E73] hover:text-[#111111] dark:text-[#98989F] dark:hover:text-white"
+                          >
+                            {showSpotifySecret ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={
+                          savingSpotify ||
+                          status !== 'connected' ||
+                          !spotifyClientId.trim() ||
+                          !spotifyClientSecret.trim()
+                        }
+                        className="cursor-pointer rounded-xl bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                      >
+                        {savingSpotify ? 'Saving…' : 'Save Credentials'}
+                      </button>
+                      {spotifyIsConfigured && (
+                        <button
+                          type="button"
+                          disabled={savingSpotify || status !== 'connected'}
+                          onClick={() => void handleClearSpotifyCredentials()}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-rose-500/12 px-3.5 py-2 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-45 dark:text-rose-400"
+                        >
+                          <Trash2 size={12} />
+                          Clear Credentials
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  {/* Audio Engine (yt-dlp.exe) Version & Self-Updater */}
+                  <div className={`${cardCls} flex flex-col gap-3.5`}>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            Audio Engine (yt-dlp.exe)
+                          </p>
+                          <span className="rounded-md bg-black/[0.06] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#111111] dark:bg-white/[0.1] dark:text-[#F5F5F7]">
+                            {effectiveSources?.ytDlpVersion
+                              ? `v${effectiveSources.ytDlpVersion}`
+                              : 'Not detected'}
+                          </span>
+                          <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[10.5px] font-semibold text-[#55555B] dark:bg-white/[0.08] dark:text-[#A1A1AA]">
+                            {ytDlpSourceLabel}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[12px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
+                          Automatic failover resolver for YouTube, SoundCloud, and direct URLs.
+                          Updates verify SHA-256 checksums before replacing your local binary.
+                        </p>
+                      </div>
+                    </div>
+
+                    {effectiveSources?.ytDlpPath && (
+                      <p className="truncate rounded-xl bg-black/[0.04] px-3 py-2 font-mono text-[11px] text-[#55555B] dark:bg-white/[0.05] dark:text-[#A1A1AA]">
+                        {effectiveSources.ytDlpPath}
+                      </p>
+                    )}
+
+                    {ytDlpFeedback && (
+                      <p
+                        className={`text-[12px] font-medium ${
+                          ytDlpCheck?.updateAvailable
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-[#55555B] dark:text-[#A1A1AA]'
+                        }`}
+                      >
+                        {ytDlpFeedback}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={checkingYtDlp || updatingYtDlp}
+                        onClick={() => void handleCheckYtDlpUpdate()}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-black/[0.05] px-3.5 py-2 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] disabled:opacity-50 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                      >
+                        <RefreshCw size={12} className={checkingYtDlp ? 'animate-spin' : ''} />
+                        {checkingYtDlp ? 'Checking…' : 'Check for Updates'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingYtDlp || checkingYtDlp}
+                        onClick={() => void handleUpdateYtDlp()}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                      >
+                        {updatingYtDlp ? (
+                          <RefreshCw size={12} className="animate-spin" />
+                        ) : (
+                          <Download size={12} />
+                        )}
+                        {updatingYtDlp ? 'Updating…' : 'Update Audio Engine'}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             {/* ==================== REMOTE & BRIDGE ==================== */}
             {activeSection === 'remote' && (
@@ -2041,7 +2527,7 @@ export const SettingsView: React.FC = () => {
               <>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className={cardCls}>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
+                    <p className="text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
                       Local Audio Engine
                     </p>
                     <div className="mt-2.5 space-y-1.5 text-[12.5px]">
@@ -2071,30 +2557,46 @@ export const SettingsView: React.FC = () => {
                   </div>
 
                   <div className={cardCls}>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
-                      Kaijin & Lavalink v4
+                    <p className="text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
+                      Audio Engine &amp; Bridge
                     </p>
                     <div className="mt-2.5 space-y-1.5 text-[12.5px]">
                       <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Bridge Status</span>
-                        <span className="font-semibold">{statusPill.text}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Lavalink</span>
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Engine State</span>
                         <span className="font-semibold">
-                          {diag?.lavalinkConnected ? 'Connected' : 'Disconnected'}
+                          {diag?.audioEngine?.state === 'ready'
+                            ? 'Audio Ready'
+                            : diag?.audioEngine?.state === 'fallback'
+                              ? 'Fallback Active'
+                              : diag?.audioEngine?.state === 'initializing'
+                                ? 'Initializing'
+                                : 'Offline'}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Memory RSS</span>
-                        <span className="font-semibold tabular-nums">
-                          {diag ? `${diag.memoryMb} MB` : '—'}
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Primary Engine</span>
+                        <span className="font-semibold">
+                          {diag?.audioEngine?.innertubeReady
+                            ? 'youtubei.js (Ready)'
+                            : 'youtubei.js (Offline)'}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Uptime</span>
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Fallback Binary</span>
+                        <span className="font-mono text-[12px] font-semibold tabular-nums">
+                          {diag?.audioEngine?.ytDlpVersion
+                            ? `yt-dlp ${diag.audioEngine.ytDlpVersion}`
+                            : diag?.audioEngine?.ytDlpReady
+                              ? 'yt-dlp ready'
+                              : 'Missing'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Memory / Uptime</span>
                         <span className="font-semibold tabular-nums">
-                          {diag ? `${Math.floor(diag.uptimeSec / 60)}m ${diag.uptimeSec % 60}s` : '—'}
+                          {diag
+                            ? `${diag.memoryMb} MB · ${Math.floor(diag.uptimeSec / 60)}m ${diag.uptimeSec % 60}s`
+                            : '—'}
                         </span>
                       </div>
                     </div>
@@ -2177,9 +2679,11 @@ export const SettingsView: React.FC = () => {
                   <p className="text-[16px] font-bold text-[#111111] dark:text-[#F5F5F7]">
                     Spotibai Desktop
                   </p>
-                  <p className="mt-1 text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    Minimalist desktop music client powered by the local Kaijin audio bridge and
-                    bundled Lavalink v4.
+                  <p className="mt-1 text-[12.5px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
+                    Minimalist Windows desktop music client powered by an in-process Kaijin audio
+                    engine (<code className="font-mono text-[11.5px]">youtubei.js</code> +{' '}
+                    <code className="font-mono text-[11.5px]">yt-dlp</code>) and 48 kHz Web Audio
+                    DSP.
                   </p>
                 </div>
                 <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
@@ -2189,16 +2693,16 @@ export const SettingsView: React.FC = () => {
                     <p className="font-semibold">48 kHz Dual-Deck Web Audio + 15-Band EQ</p>
                   </div>
                   <div>
-                    <p className="text-[#6E6E73] dark:text-[#98989F]">Pitch & FX</p>
+                    <p className="text-[#6E6E73] dark:text-[#98989F]">Pitch &amp; FX</p>
                     <p className="font-semibold">AudioWorklet Pitch Shifter + Room Reverb</p>
                   </div>
                   <div>
-                    <p className="text-[#6E6E73] dark:text-[#98989F]">Bridge Engine</p>
-                    <p className="font-semibold">Kaijin Fastify 5 + Socket.io + SQLite</p>
+                    <p className="text-[#6E6E73] dark:text-[#98989F]">Audio Engine</p>
+                    <p className="font-semibold">In-Process youtubei.js + SoundCloud + Spotify Mirror</p>
                   </div>
                   <div>
-                    <p className="text-[#6E6E73] dark:text-[#98989F]">Track Resolver</p>
-                    <p className="font-semibold">Bundled Lavalink v4 (Local JRE 21)</p>
+                    <p className="text-[#6E6E73] dark:text-[#98989F]">Fallback &amp; Storage</p>
+                    <p className="font-semibold">Bundled yt-dlp.exe + SQLite + Local LRU Cache</p>
                   </div>
                 </div>
               </div>

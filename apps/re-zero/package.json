@@ -1,7 +1,7 @@
 {
   "name": "@kaijin-re-zero/re-zero",
   "productName": "Spotibai",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Spotibai — Minimalist Windows desktop music client for Kaijin",
@@ -12,7 +12,7 @@
     "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && node --input-type=module -e \"import { spawn } from 'node:child_process'; import electron from 'electron'; const child = spawn(String(electron), ['.'], { stdio: 'inherit', env: { ...process.env, VITE_DEV_SERVER_URL: 'http://127.0.0.1:5173' } }); child.on('exit', (code) => process.exit(code ?? 0));\"",
     "dev": "concurrently -k -n vite,electron -c cyan,magenta \"npm run dev:renderer\" \"npm run dev:electron\"",
     "build:renderer": "vite build",
-    "build:electron": "tsc -p tsconfig.electron.json --noEmit && esbuild electron/main.ts electron/preload.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outdir=dist-electron --out-extension:.js=.cjs",
+    "build:electron": "tsc -p tsconfig.electron.json --noEmit && node --input-type=module -e \"import fs from 'node:fs'; import esbuild from 'esbuild'; const banner = `(function(){const m=require('node:module'),p=require('node:path'),f=require('node:fs');if(process.resourcesPath){const v=p.join(process.resourcesPath,'vendor');if(f.existsSync(v)){process.env.NODE_PATH=[v,process.env.NODE_PATH].filter(Boolean).join(p.delimiter);if(typeof m._initPaths==='function')m._initPaths();}}})();`; await esbuild.build({ entryPoints:['electron/main.ts'], bundle:true, platform:'node', target:'node22', format:'cjs', keepNames:true, external:['electron','better-sqlite3'], banner:{js:banner}, outfile:'dist-electron/main.cjs' }); await esbuild.build({ entryPoints:['electron/preload.ts'], bundle:true, platform:'node', target:'node22', format:'cjs', external:['electron'], outfile:'dist-electron/preload.cjs' }); if (fs.existsSync('../kaijin/src/db/schema.sql')) { fs.copyFileSync('../kaijin/src/db/schema.sql','dist-electron/schema.sql'); }\"",
     "build": "npm run build:renderer && npm run build:electron",
     "dist:win": "electron-builder --win --config electron-builder.yml",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit"

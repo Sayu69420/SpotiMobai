@@ -12,11 +12,9 @@ import {
   LOCAL_AUDIO_EXTS,
   MAX_VOLUME,
   MIN_VOLUME,
-  type LavalinkMode,
 } from '@kaijin-re-zero/shared';
 
 const LOCAL_AUDIO_EXT_SET = new Set<string>(LOCAL_AUDIO_EXTS);
-const LEGACY_DEFAULT_LAVALINK_PASSWORDS = new Set(['', 'youshallnotpass', 'changeme']);
 
 function directoryHasAudioFiles(dir: string): boolean {
   try {
@@ -44,31 +42,13 @@ const resolvedDirname =
     ? __dirname
     : path.dirname(fileURLToPath(import.meta.url));
 
-/** Root directory of the monorepo (or packaged resources dir). */
+/** Root directory of the monorepo (or packaged app directory). */
 export const REPO_ROOT = path.resolve(resolvedDirname, '../../..');
-
-function parseBoolEnv(val: string | undefined, fallback: boolean): boolean {
-  if (val === undefined || val.trim() === '') return fallback;
-  const normalized = val.trim().toLowerCase();
-  if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
-    return true;
-  }
-  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
-    return false;
-  }
-  return fallback;
-}
 
 const RawEnvSchema = z.object({
   BRIDGE_HOST: z.string().trim().min(1).optional().default(DEFAULT_BRIDGE_HOST),
   BRIDGE_PORT: z.coerce.number().int().min(0).max(65535).optional().default(DEFAULT_BRIDGE_PORT),
   BRIDGE_TOKEN: z.string().optional().default(''),
-
-  LAVALINK_MODE: z.string().optional().default('local'),
-  LAVALINK_HOST: z.string().trim().min(1).optional().default('127.0.0.1'),
-  LAVALINK_PORT: z.coerce.number().int().min(1).max(65535).optional().default(2333),
-  LAVALINK_PASSWORD: z.string().optional().default(''),
-  LAVALINK_SECURE: z.string().optional(),
 
   MUSIC_DIR: z.string().trim().min(1).optional(),
   SPOTIBAI_CACHE_DIR: z.string().trim().min(1).optional(),
@@ -80,6 +60,9 @@ const RawEnvSchema = z.object({
     .max(MAX_VOLUME)
     .optional()
     .default(DEFAULT_VOLUME),
+  YTDLP_PATH: z.string().trim().min(1).optional(),
+  SPOTIFY_CLIENT_ID: z.string().trim().min(1).optional(),
+  SPOTIFY_CLIENT_SECRET: z.string().trim().min(1).optional(),
 });
 
 export interface KaijinConfig {
@@ -91,11 +74,11 @@ export interface KaijinConfig {
   bridgeToken: string;
   bridgeTokenGenerated: boolean;
 
-  lavalinkMode: LavalinkMode;
-  lavalinkHost: string;
-  lavalinkPort: number;
-  lavalinkPassword: string;
-  lavalinkSecure: boolean;
+  userDataDir: string;
+  resourcesDir: string;
+  ytDlpPath?: string;
+  spotifyClientId?: string;
+  spotifyClientSecret?: string;
 
   musicDir: string;
   cacheDir: string;
@@ -112,45 +95,6 @@ function resolvePathFromRoot(inputPath: string, repoRoot: string): string {
   return path.isAbsolute(inputPath) ? inputPath : path.resolve(repoRoot, inputPath);
 }
 
-function normalizeLavalinkMode(raw: string): LavalinkMode {
-  const lowered = raw.trim().toLowerCase();
-  if (lowered === 'docker') return 'docker';
-  return 'local';
-}
-
-function normalizeLoopbackHost(raw: string): string {
-  const host = raw.trim().toLowerCase();
-  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
-    return host === 'localhost' ? '127.0.0.1' : host;
-  }
-  return '127.0.0.1';
-}
-
-function loadOrCreateLavalinkSecret(dbPath: string): string {
-  if (dbPath === ':memory:') {
-    return crypto.randomBytes(24).toString('hex');
-  }
-  const secretPath = path.join(path.dirname(dbPath), 'lavalink-secret.json');
-  try {
-    if (fs.existsSync(secretPath)) {
-      const parsed = JSON.parse(fs.readFileSync(secretPath, 'utf8')) as { password?: unknown };
-      if (typeof parsed.password === 'string' && parsed.password.trim().length >= 16) {
-        return parsed.password.trim();
-      }
-    }
-  } catch {
-    // Regenerate on unreadable file
-  }
-  const password = crypto.randomBytes(24).toString('hex');
-  try {
-    fs.mkdirSync(path.dirname(secretPath), { recursive: true });
-    fs.writeFileSync(secretPath, JSON.stringify({ password }, null, 2) + '\n', 'utf8');
-  } catch {
-    // Non-fatal in read-only environments
-  }
-  return password;
-}
-
 export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig {
   const envPath = path.join(REPO_ROOT, '.env');
   if (fs.existsSync(envPath)) {
@@ -161,13 +105,13 @@ export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig 
   for (const key of [
     'BRIDGE_HOST',
     'BRIDGE_PORT',
-    'LAVALINK_HOST',
-    'LAVALINK_PORT',
-    'LAVALINK_PASSWORD',
     'MUSIC_DIR',
     'SPOTIBAI_CACHE_DIR',
     'DB_PATH',
     'DEFAULT_VOLUME',
+    'YTDLP_PATH',
+    'SPOTIFY_CLIENT_ID',
+    'SPOTIFY_CLIENT_SECRET',
   ]) {
     if (sanitizedEnv[key] !== undefined && sanitizedEnv[key]?.trim() === '') {
       delete sanitizedEnv[key];
@@ -197,29 +141,52 @@ export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig 
   }
 
   const musicDirRaw = overrides.musicDir ?? envMusicDir ?? defaultMusicDir;
-  const cacheDirRaw = overrides.cacheDir ?? parsed.SPOTIBAI_CACHE_DIR ?? './data/media-cache';
   const dbPathRaw = overrides.dbPath ?? parsed.DB_PATH;
   const resolvedDbPath = resolvePathFromRoot(dbPathRaw, REPO_ROOT);
 
-  const rawLavalinkPassword = (overrides.lavalinkPassword ?? parsed.LAVALINK_PASSWORD).trim();
-  const lavalinkPassword = LEGACY_DEFAULT_LAVALINK_PASSWORDS.has(rawLavalinkPassword.toLowerCase())
-    ? loadOrCreateLavalinkSecret(resolvedDbPath)
-    : rawLavalinkPassword;
+  const defaultUserDataDir =
+    resolvedDbPath !== ':memory:'
+      ? path.dirname(resolvedDbPath)
+      : path.resolve(REPO_ROOT, 'data');
+  const userDataDir = overrides.userDataDir
+    ? resolvePathFromRoot(overrides.userDataDir, REPO_ROOT)
+    : defaultUserDataDir;
+
+  const cacheDirRaw =
+    overrides.cacheDir ??
+    parsed.SPOTIBAI_CACHE_DIR ??
+    (overrides.userDataDir ? path.join(userDataDir, 'media-cache') : './data/media-cache');
+
+  const electronResources =
+    typeof (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath === 'string' &&
+    fs.existsSync((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath!)
+      ? (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath!
+      : REPO_ROOT;
+
+  const resourcesDir = overrides.resourcesDir
+    ? resolvePathFromRoot(overrides.resourcesDir, REPO_ROOT)
+    : electronResources;
 
   return {
     repoRoot: REPO_ROOT,
-    version: '1.0.0',
+    version: '2.0.0',
 
     bridgeHost: overrides.bridgeHost ?? parsed.BRIDGE_HOST,
     bridgePort: overrides.bridgePort ?? parsed.BRIDGE_PORT,
     bridgeToken,
     bridgeTokenGenerated,
 
-    lavalinkMode: overrides.lavalinkMode ?? normalizeLavalinkMode(parsed.LAVALINK_MODE),
-    lavalinkHost: normalizeLoopbackHost(overrides.lavalinkHost ?? parsed.LAVALINK_HOST),
-    lavalinkPort: overrides.lavalinkPort ?? parsed.LAVALINK_PORT,
-    lavalinkPassword,
-    lavalinkSecure: overrides.lavalinkSecure ?? parseBoolEnv(parsed.LAVALINK_SECURE, false),
+    userDataDir,
+    resourcesDir,
+    ...(overrides.ytDlpPath ?? parsed.YTDLP_PATH
+      ? { ytDlpPath: overrides.ytDlpPath ?? parsed.YTDLP_PATH }
+      : {}),
+    ...(overrides.spotifyClientId ?? parsed.SPOTIFY_CLIENT_ID
+      ? { spotifyClientId: overrides.spotifyClientId ?? parsed.SPOTIFY_CLIENT_ID }
+      : {}),
+    ...(overrides.spotifyClientSecret ?? parsed.SPOTIFY_CLIENT_SECRET
+      ? { spotifyClientSecret: overrides.spotifyClientSecret ?? parsed.SPOTIFY_CLIENT_SECRET }
+      : {}),
 
     musicDir: resolvePathFromRoot(musicDirRaw, REPO_ROOT),
     cacheDir: resolvePathFromRoot(cacheDirRaw, REPO_ROOT),

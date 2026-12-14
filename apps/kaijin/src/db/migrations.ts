@@ -170,6 +170,37 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
       }
     },
   },
+  {
+    version: 2,
+    name: '002_spotify_mirror_cache',
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS spotify_mirror_cache (
+          spotify_id TEXT PRIMARY KEY,
+          isrc TEXT,
+          yt_video_id TEXT NOT NULL,
+          confidence_score REAL NOT NULL DEFAULT 0,
+          title TEXT NOT NULL,
+          artist TEXT NOT NULL,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          expires_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_spotify_mirror_isrc
+          ON spotify_mirror_cache (isrc)
+          WHERE isrc IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_spotify_mirror_expires
+          ON spotify_mirror_cache (expires_at ASC);
+      `);
+    },
+    down(sqlite) {
+      sqlite.exec(`DROP INDEX IF EXISTS idx_spotify_mirror_expires;`);
+      sqlite.exec(`DROP INDEX IF EXISTS idx_spotify_mirror_isrc;`);
+      sqlite.exec(`DROP TABLE IF EXISTS spotify_mirror_cache;`);
+    },
+  },
 ];
 
 export function getAppliedMigrationVersions(sqlite: Database.Database): Set<number> {

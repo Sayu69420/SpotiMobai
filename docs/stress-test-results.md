@@ -1,25 +1,26 @@
-# Spotibai Memory-Leak Stress Test Results
+# Spotibai Memory-Leak & Process Stress Test Results
 
-- **Date:** 2026-12-14T03:35:04.541Z
+- **Date:** 2026-12-14T22:44:28.592Z
 - **Total Cycles:** 1000 (sampled every 100 cycles with forced GC)
-- **Status:** PASS (Flat memory trend after GC)
+- **Status:** PASS (Flat memory trend after GC, 0 leaked processes)
 - **JS Heap (warm-up → final):** 9.54 MB → 9.54 MB (Δ +0.00 MB)
-- **DOM Nodes (warm-up → final):** 1218 → 1620 (Δ +402)
-- **CDP Event Listeners (warm-up → final):** 863 → 805 (Δ -58)
+- **DOM Nodes (warm-up → final):** 1125 → 1176 (Δ +51)
+- **CDP Event Listeners (warm-up → final):** 469 → 473 (Δ +4)
 - **Max Active rAF Loops:** 0
 - **Max Live AudioNodes:** 0
-- **Max Lavalink JVM Heap:** N/A (isolated renderer-only run)
+- **Leaked `yt-dlp.exe` Processes:** 0 in-app / 0 OS (peak 1)
+- **OS `java.exe` Processes:** 0 (zero Java runtime)
 
-| Cycle | Elapsed (s) | JS Heap (MB) | DOM Nodes | CDP Listeners | Hook Listeners | rAF Loops | AudioNodes |
-|------:|------------:|-------------:|----------:|--------------:|---------------:|----------:|-----------:|
-| 0 | 2.7 | 9.54 | 1004 | 845 | 684 | 0 | 0 |
-| 100 | 5.1 | 9.54 | 1218 | 863 | 685 | 0 | 0 |
-| 200 | 8.6 | 9.54 | 1082 | 754 | 754 | 0 | 0 |
-| 300 | 13.0 | 9.54 | 1252 | 764 | 1011 | 0 | 0 |
-| 400 | 16.0 | 9.54 | 1455 | 789 | 1011 | 0 | 0 |
-| 500 | 19.0 | 9.54 | 1631 | 805 | 1014 | 0 | 0 |
-| 600 | 22.3 | 9.54 | 1818 | 823 | 1011 | 0 | 0 |
-| 700 | 26.1 | 9.54 | 1065 | 756 | 1011 | 0 | 0 |
-| 800 | 28.4 | 9.54 | 1246 | 774 | 1014 | 0 | 0 |
-| 900 | 31.9 | 9.54 | 1433 | 784 | 1275 | 0 | 0 |
-| 1000 | 35.6 | 9.54 | 1620 | 805 | 1275 | 0 | 0 |
+| Cycle | Elapsed (s) | JS Heap (MB) | DOM Nodes | CDP Listeners | Hook Listeners | rAF Loops | AudioNodes | yt-dlp |
+|------:|------------:|-------------:|----------:|--------------:|---------------:|----------:|-----------:|-------:|
+| 0 | 3.3 | 9.54 | 250 | 361 | 322 | 0 | 0 | 1/0 |
+| 100 | 7.1 | 9.54 | 1125 | 469 | 334 | 0 | 0 | 0/0 |
+| 200 | 10.9 | 9.54 | 1147 | 473 | 343 | 0 | 0 | 0/0 |
+| 300 | 15.2 | 9.54 | 1176 | 474 | 361 | 0 | 0 | 0/0 |
+| 400 | 18.8 | 9.54 | 1176 | 474 | 364 | 0 | 0 | 0/0 |
+| 500 | 22.4 | 9.54 | 1154 | 471 | 369 | 0 | 0 | 0/0 |
+| 600 | 26.6 | 9.54 | 1176 | 474 | 389 | 0 | 0 | 0/0 |
+| 700 | 30.2 | 9.54 | 1176 | 474 | 392 | 0 | 0 | 0/0 |
+| 800 | 33.8 | 9.54 | 1154 | 473 | 398 | 0 | 0 | 0/0 |
+| 900 | 38.1 | 9.54 | 1176 | 472 | 418 | 0 | 0 | 0/0 |
+| 1000 | 41.7 | 9.54 | 1176 | 473 | 423 | 0 | 0 | 0/0 |

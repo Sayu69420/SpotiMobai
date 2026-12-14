@@ -12,6 +12,18 @@ export const SearchSourceSchema = z.enum([
 ]);
 export type SearchSource = z.infer<typeof SearchSourceSchema>;
 
+export const SearchFilterSourceSchema = z.enum([
+  'all',
+  'youtube',
+  'ytmusic',
+  'spotify',
+  'soundcloud',
+  'bandcamp',
+  'local',
+  'url',
+]);
+export type SearchFilterSource = z.infer<typeof SearchFilterSourceSchema>;
+
 export const RequesterOriginSchema = z.enum(['app', 're-zero', 'autoplay']);
 export type RequesterOrigin = z.infer<typeof RequesterOriginSchema>;
 
@@ -37,6 +49,8 @@ export const TrackSchema = z.object({
   artworkUrl: z.string().nullable(),
   source: SearchSourceSchema,
   isrc: z.string().nullable().optional(),
+  album: z.string().nullable().optional(),
+  artistBrowseId: z.string().nullable().optional(),
   localPath: z.string().nullable().optional(),
   requester: RequesterSchema.nullable().optional(),
   loudnessDb: z.number().nullable().optional(),
@@ -66,9 +80,11 @@ export const SearchLoadTypeSchema = z.enum(['track', 'playlist', 'search', 'empt
 export type SearchLoadType = z.infer<typeof SearchLoadTypeSchema>;
 
 export const SearchResultSchema = z.object({
-  source: SearchSourceSchema,
+  source: SearchFilterSourceSchema,
   loadType: SearchLoadTypeSchema,
   playlistName: z.string().nullable().optional(),
   tracks: z.array(TrackSchema),
+  providerErrors: z.record(z.string(), z.string()).optional(),
+  needsSpotifyAuth: z.boolean().optional(),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;

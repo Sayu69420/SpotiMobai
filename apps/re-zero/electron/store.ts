@@ -334,8 +334,8 @@ export class PreferencesStore {
   private readonly filePath: string;
   private cache: DesktopPreferences | null = null;
 
-  constructor() {
-    this.filePath = path.join(app.getPath('userData'), PREFS_FILENAME);
+  constructor(filePath?: string) {
+    this.filePath = filePath || path.join(app.getPath('userData'), PREFS_FILENAME);
   }
 
   get(): DesktopPreferences {
@@ -377,7 +377,7 @@ export class PreferencesStore {
       customBackground: normalizeCustomBackground(stored.customBackground, DEFAULT_CUSTOM_BACKGROUND),
       performanceMode:
         typeof stored.performanceMode === 'boolean' ? stored.performanceMode : false,
-      minimizeToTray: typeof stored.minimizeToTray === 'boolean' ? stored.minimizeToTray : true,
+      minimizeToTray: typeof stored.minimizeToTray === 'boolean' ? stored.minimizeToTray : false,
       startMinimized: typeof stored.startMinimized === 'boolean' ? stored.startMinimized : false,
       keepBackendRunning:
         typeof stored.keepBackendRunning === 'boolean' ? stored.keepBackendRunning : false,

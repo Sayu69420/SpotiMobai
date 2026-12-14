@@ -24,8 +24,8 @@ const RULES: Array<{ name: string; regex: RegExp; skipFiles?: RegExp }> = [
     regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/,
   },
   {
-    name: 'Hardcoded Bridge/Lavalink Hex Secret',
-    regex: /(?:BRIDGE_TOKEN|LAVALINK_PASSWORD)\s*=\s*[a-fA-F0-9]{24,}/,
+    name: 'Hardcoded Bridge or Spotify Hex Secret',
+    regex: /(?:BRIDGE_TOKEN|SPOTIFY_CLIENT_SECRET|LAVALINK_PASSWORD)\s*=\s*[a-fA-F0-9]{24,}/,
   },
   {
     name: 'AWS Access Key',
@@ -38,12 +38,17 @@ const RULES: Array<{ name: string; regex: RegExp; skipFiles?: RegExp }> = [
   {
     name: 'Hardcoded Personal Windows User Path',
     regex: /C:\\\\?Users\\\\?[A-Za-z0-9._-]+\\\\/i,
-    skipFiles: /^(?:PROGRESS\.md|docs\/|apps\/re-zero\/tests\/appPaths\.test\.ts)$/,
+    skipFiles: /^(?:PROGRESS\.md|docs\/.*|apps\/re-zero\/tests\/appPaths\.test\.ts)$/,
   },
   {
     name: 'Discord Reference in Source/Config',
     regex: /\bdiscord\b/i,
     skipFiles: /^(?:PROGRESS\.md|CHANGELOG\.md|README\.md|THIRD_PARTY_NOTICES\.md|scripts\/secret-scan\.ts|docs\/)/,
+  },
+  {
+    name: 'Removed Lavalink / jlink Runtime Reference',
+    regex: /\b(?:lavalink|jlink)\b|application\.yml/i,
+    skipFiles: /^(?:PROGRESS\.md|CHANGELOG\.md|docs\/.*|scripts\/secret-scan\.ts|scripts\/bench\.ts)$/,
   },
 ];
 

@@ -7,9 +7,13 @@ import { LOCAL_AUDIO_EXTS } from '@kaijin-re-zero/shared';
 // Ensure InnerTube IP signing and googlevideo fetches consistently use IPv4
 dns.setDefaultResultOrder('ipv4first');
 
+import { AudioSourceService } from './audio/audioSourceService.js';
 import { KaijinFilterManager } from './audio/filterManager.js';
-import { LavalinkRestClient } from './audio/lavalinkRestClient.js';
 import { PlayerController } from './audio/playerController.js';
+import { YtDlpManager } from './audio/ytDlpManager.js';
+import { SoundCloudProvider } from './audio/providers/soundcloudProvider.js';
+import { SpotifyProvider } from './audio/providers/spotifyProvider.js';
+import { YoutubeProvider } from './audio/providers/youtubeProvider.js';
 import { KaijinBridgeServer } from './bridge/server.js';
 import {
   loadConfig,
@@ -34,6 +38,17 @@ import { LyricsService } from './services/lyricsService.js';
 import { MediaCacheService } from './services/mediaCacheService.js';
 import { createLogger } from './utils/logger.js';
 import { acquireProcessLock, releaseProcessLock } from './utils/processLock.js';
+
+export {
+  AudioSourceService,
+  YtDlpManager,
+  YoutubeProvider,
+  SoundCloudProvider,
+  SpotifyProvider,
+  loadConfig,
+  type KaijinConfig,
+  type KaijinConfigOverrides,
+};
 
 const log = createLogger('bootstrap');
 const LOCAL_AUDIO_EXT_SET = new Set<string>(LOCAL_AUDIO_EXTS);
@@ -62,11 +77,15 @@ function directoryHasAudioFiles(dir: string): boolean {
 export interface KaijinRuntime {
   config: KaijinConfig;
   dbClient: DbClient;
-  lavalink: LavalinkRestClient;
+  audioSourceService: AudioSourceService;
   controller: PlayerController;
   bridgeServer: KaijinBridgeServer;
   localMusicService: LocalMusicService;
   lyricsService: LyricsService;
+  mediaCacheService: MediaCacheService;
+  discoveryService: DiscoveryService;
+  artistProfileService: ArtistProfileService;
+  diagnosticsService: DiagnosticsService;
   start(): Promise<{ host: string; port: number }>;
   stop(): Promise<void>;
 }
@@ -78,11 +97,11 @@ export function createKaijinRuntime(
 
   if (config.bridgeTokenGenerated) {
     log.warn(
-      'BRIDGE_TOKEN is not set in .env — generated an ephemeral token for this session. Run `npm run setup` to persist one.',
+      'BRIDGE_TOKEN is not set in .env — generated an ephemeral token for this session.',
     );
   }
 
-  // 1. SQLite + Drizzle + Migrations + Seed
+  // 1. SQLite + Drizzle + Migrations (v1 + v2) + Seed
   const dbClient = createDbClient(config.dbPath);
   seedDatabase(dbClient, config);
 
@@ -112,18 +131,58 @@ export function createKaijinRuntime(
     }
   }
 
-  // 2. Services
-  const localMusicService = new LocalMusicService(effectiveMusicDir, config.lavalinkMode);
+  // 2. Services & Multi-Source In-Process Audio Engine
+  const localMusicService = new LocalMusicService(effectiveMusicDir);
   const lyricsService = new LyricsService(cacheRepo);
   const mediaCacheService = new MediaCacheService(config.cacheDir, settingsRepo);
 
-  // 3. Standalone Lavalink v4 REST Client & Controller
-  const lavalink = new LavalinkRestClient(config);
+  const ytDlpManager = new YtDlpManager({
+    userDataDir: config.userDataDir,
+    resourcesDir: config.resourcesDir,
+    repoRoot: config.repoRoot,
+    envPathOverride: config.ytDlpPath,
+  });
+
+  const youtubeProvider = new YoutubeProvider({
+    cacheDir:
+      config.dbPath === ':memory:'
+        ? undefined
+        : path.join(config.userDataDir, 'cache', 'innertube'),
+  });
+
+  const soundcloudProvider = new SoundCloudProvider({
+    cacheFilePath:
+      config.dbPath === ':memory:'
+        ? undefined
+        : path.join(config.userDataDir, 'cache', 'soundcloud-client.json'),
+    ytDlpManager,
+  });
+
+  const spotifyProvider = new SpotifyProvider({
+    dbClient,
+    settingsRepo,
+    envClientId: config.spotifyClientId,
+    envClientSecret: config.spotifyClientSecret,
+  });
+
+  const audioSourceService = new AudioSourceService({
+    userDataDir: config.userDataDir,
+    resourcesDir: config.resourcesDir,
+    repoRoot: config.repoRoot,
+    dbClient,
+    settingsRepo,
+    localMusicService,
+    ytDlpManager,
+    youtubeProvider,
+    soundcloudProvider,
+    spotifyProvider,
+  });
+
   const filterManager = new KaijinFilterManager(settingsRepo, eqRepo);
 
   const controller = new PlayerController({
     config,
-    lavalink,
+    audioSourceService,
     filterManager,
     historyRepo,
     favoritesRepo,
@@ -139,18 +198,24 @@ export function createKaijinRuntime(
     controller,
     historyRepo,
     favoritesRepo,
+    audioSourceService,
   );
-  const artistProfileService = new ArtistProfileService(dbClient, localMusicService);
+  const artistProfileService = new ArtistProfileService(
+    dbClient,
+    localMusicService,
+    audioSourceService,
+  );
   const diagnosticsService = new DiagnosticsService(controller, cacheRepo);
   const lanRemoteService = new LanRemoteService(config, controller, discoveryService);
   controller.setLanRemoteToggleHandler(async (enabled) => {
     await lanRemoteService.setEnabled(enabled);
   });
 
-  // 4. Local Authenticated Bridge (Fastify + Socket.io)
+  // 3. Local Authenticated Bridge (Fastify + Socket.io)
   const bridgeServer = new KaijinBridgeServer({
     config,
     controller,
+    audioSourceService,
     historyRepo,
     favoritesRepo,
     playlistsRepo,
@@ -176,29 +241,37 @@ export function createKaijinRuntime(
   return {
     config,
     dbClient,
-    lavalink,
+    audioSourceService,
     controller,
     bridgeServer,
     localMusicService,
     lyricsService,
+    mediaCacheService,
+    discoveryService,
+    artistProfileService,
+    diagnosticsService,
 
     async start() {
       if (lockPath) {
         acquireProcessLock(lockPath);
         lockAcquired = true;
       }
-      await localMusicService.rescan();
-      lavalink.startHealthLoop();
-      const address = await bridgeServer.start();
+      // Run local music scan, multi-source audio engine init, and HTTP proxy bind in parallel
+      const [, , address] = await Promise.all([
+        localMusicService.rescan(),
+        audioSourceService.init(3500),
+        bridgeServer.start(),
+      ]);
+      audioSourceService.setProxyPort(address.port);
       return address;
     },
 
     async stop() {
       if (stopped) return;
       stopped = true;
-      log.info('Shutting down Spotibai backend...');
+      log.info('Shutting down Spotibai audio engine...');
+      audioSourceService.shutdown();
       controller.shutdown();
-      lavalink.stop();
       await lanRemoteService.shutdown();
       await bridgeServer.close();
       dbClient.close();
@@ -206,7 +279,7 @@ export function createKaijinRuntime(
         releaseProcessLock(lockPath);
         lockAcquired = false;
       }
-      log.info('Spotibai backend shutdown complete');
+      log.info('Spotibai audio engine shutdown complete');
     },
   };
 }
@@ -244,12 +317,13 @@ if (isDirectEntrypoint()) {
   runtime
     .start()
     .then(({ host, port }) => {
+      const status = runtime.audioSourceService.getStatus();
       log.info(
-        `Spotibai backend ready | Bridge: http://${host}:${port} | Lavalink: http://${runtime.config.lavalinkHost}:${runtime.config.lavalinkPort}`,
+        `Spotibai audio engine ready | Bridge: http://${host}:${port} | State: ${status.state} | yt-dlp: ${status.ytDlpVersion ?? status.ytDlpSource}`,
       );
     })
     .catch((err) => {
-      log.error('Fatal backend startup error:', err);
+      log.error('Fatal audio engine startup error:', err);
       void runtime.stop().finally(() => process.exit(1));
     });
 }

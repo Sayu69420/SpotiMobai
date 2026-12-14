@@ -35,10 +35,10 @@ function main(): void {
 
   console.log('\n=== Spotibai Windows Release Build (NSIS Installer + Portable) ===\n');
 
-  // 1. Build all workspaces (shared, kaijin, re-zero renderer + electron)
+  // 1. Build all workspaces (shared, kaijin, re-zero renderer + in-process electron main)
   runCmd(npmBin, ['run', 'build']);
 
-  // 2. Bundle self-contained backend + verify Lavalink JAR & trimmed JRE 21
+  // 2. Verify pinned yt-dlp.exe SHA-256 & stage minimal better-sqlite3 N-API vendor runtime
   runCmd(npxBin, ['tsx', 'scripts/prepare-dist.ts']);
 
   // 3. Configure optional code signing from environment variables (never committed)
@@ -52,7 +52,9 @@ function main(): void {
   } else {
     // Skip signing cleanly when no certificate is provided
     buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
-    console.log('[dist] No code signing certificate provided — building unsigned signing-ready artifacts.');
+    console.log(
+      '[dist] No code signing certificate provided — building unsigned signing-ready artifacts.',
+    );
   }
 
   // 4. Package Windows NSIS installer + Portable .exe via electron-builder
@@ -78,7 +80,12 @@ function main(): void {
       const sumsPath = path.join(DIST_OUT_DIR, 'SHA256SUMS.txt');
       fs.writeFileSync(sumsPath, `${lines.join('\n')}\n`, 'utf8');
       console.log(`\n[dist] Wrote ${sumsPath}:`);
-      for (const line of lines) console.log(`  ${line}`);
+      for (const name of exes) {
+        const full = path.join(DIST_OUT_DIR, name);
+        const sizeMb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
+        const sumLine = lines.find((line) => line.endsWith(`  ${name}`)) ?? name;
+        console.log(`  ${sumLine} (${sizeMb} MB)`);
+      }
     }
   }
 

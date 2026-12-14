@@ -11,7 +11,7 @@ import type {
 import type { CacheRepository } from '../db/repositories/cacheRepo.js';
 import type { SettingsRepository } from '../db/repositories/settingsRepo.js';
 import { createLogger } from '../utils/logger.js';
-import type { ResolvedDirectStream } from './fastYoutubeService.js';
+import type { ResolvedAudioStream } from '../audio/types.js';
 import type { LocalMusicService } from './localMusicService.js';
 
 const log = createLogger('service:media-cache');
@@ -255,9 +255,22 @@ export class MediaCacheService {
    */
   cacheAudioInBackground(
     cacheKey: string,
-    resolved: ResolvedDirectStream,
+    resolved: Pick<
+      ResolvedAudioStream,
+      | 'url'
+      | 'userAgent'
+      | 'contentType'
+      | 'contentLength'
+      | 'codec'
+      | 'bitrateKbps'
+      | 'sampleRate'
+      | 'itag'
+      | 'loudnessDb'
+      | 'isHls'
+    >,
     trackHint: CacheTrackHint,
   ): void {
+    if (resolved.isHls) return;
     if (this.inFlightDownloads.has(cacheKey)) return;
     if (this.activeDownloads >= MAX_CONCURRENT_DOWNLOADS) return;
     if (this.getAudioEntry(cacheKey)) return;
@@ -277,7 +290,18 @@ export class MediaCacheService {
 
   private async downloadAndCommit(
     cacheKey: string,
-    resolved: ResolvedDirectStream,
+    resolved: Pick<
+      ResolvedAudioStream,
+      | 'url'
+      | 'userAgent'
+      | 'contentType'
+      | 'contentLength'
+      | 'codec'
+      | 'bitrateKbps'
+      | 'sampleRate'
+      | 'itag'
+      | 'loudnessDb'
+    >,
     trackHint: CacheTrackHint,
   ): Promise<void> {
     this.ensureDirsSync();

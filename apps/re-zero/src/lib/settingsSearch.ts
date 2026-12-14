@@ -3,6 +3,7 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'appearance'
   | 'desktop'
+  | 'sources'
   | 'remote'
   | 'cache'
   | 'diagnostics'
@@ -115,6 +116,28 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: 'Integrations',
     items: [
       {
+        id: 'sources',
+        group: 'integrations',
+        title: 'Sources',
+        subtitle: 'YouTube Music, Spotify credentials, SoundCloud discovery, and audio engine updates.',
+        keywords: [
+          'sources',
+          'youtube',
+          'yt music',
+          'youtubei',
+          'spotify',
+          'client id',
+          'client secret',
+          'oauth',
+          'soundcloud',
+          'yt-dlp',
+          'ytdlp',
+          'audio engine',
+          'update',
+          'fallback',
+        ],
+      },
+      {
         id: 'remote',
         group: 'integrations',
         title: 'Remote & Bridge',
@@ -161,15 +184,26 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         id: 'diagnostics',
         group: 'application',
         title: 'Diagnostics',
-        subtitle: 'Live Lavalink health, audio pipeline telemetry, and recent logs.',
-        keywords: ['diagnostics', 'health', 'logs', 'lavalink', 'ping', 'pipeline', 'errors', 'codec'],
+        subtitle: 'Live audio engine health, stream pipeline telemetry, and recent logs.',
+        keywords: [
+          'diagnostics',
+          'health',
+          'logs',
+          'engine',
+          'youtubei',
+          'yt-dlp',
+          'ping',
+          'pipeline',
+          'errors',
+          'codec',
+        ],
       },
       {
         id: 'about',
         group: 'application',
         title: 'About',
-        subtitle: 'Spotibai desktop client and Kaijin audio engine details.',
-        keywords: ['about', 'version', 'spotibai', 'kaijin', 'electron', 'lavalink'],
+        subtitle: 'Spotibai desktop client and in-process audio engine details.',
+        keywords: ['about', 'version', 'spotibai', 'kaijin', 'electron', 'youtubei', 'yt-dlp'],
       },
     ],
   },

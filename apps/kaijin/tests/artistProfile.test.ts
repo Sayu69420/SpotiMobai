@@ -79,7 +79,7 @@ describe('ArtistProfileService & Metadata Parsers', () => {
   it('caches artist profiles in SQLite artist_cache while hydrating live userPlays', async () => {
     const client = createDbClient(':memory:');
     const historyRepo = new HistoryRepository(client);
-    const localMusic = new LocalMusicService('./nonexistent-dir', 'local');
+    const localMusic = new LocalMusicService('./nonexistent-dir');
 
     let remoteCalls = 0;
     const service = new ArtistProfileService(client, localMusic, async () => {

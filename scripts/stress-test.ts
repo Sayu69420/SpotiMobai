@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,8 +18,8 @@ interface TelemetrySample {
   activeListeners: number;
   activeRafLoops: number;
   liveAudioNodes: number;
-  lavalinkHeapUsedMb: number | null;
-  lavalinkHeapAllocatedMb: number | null;
+  activeYtDlpProcesses: number;
+  osYtDlpProcesses: number;
 }
 
 function parseArgInt(name: string, envKey: string, fallback: number): number {
@@ -47,30 +48,19 @@ function resolveElectronExecutable(): string {
   throw new Error('Electron executable not found in node_modules. Run `npm install` first.');
 }
 
-async function queryLavalinkJvmStats(
-  userDataDir: string,
-): Promise<{ usedMb: number; allocatedMb: number } | null> {
-  try {
-    const secretPath = path.join(userDataDir, 'lavalink-secret.json');
-    if (!fs.existsSync(secretPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(secretPath, 'utf8')) as { password?: string };
-    if (!parsed.password) return null;
-    const res = await fetch('http://127.0.0.1:2333/v4/stats', {
-      headers: { Authorization: parsed.password },
-      signal: AbortSignal.timeout(1200),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      memory?: { used?: number; allocated?: number };
-    };
-    if (!data.memory || typeof data.memory.used !== 'number') return null;
-    return {
-      usedMb: Math.round((data.memory.used / (1024 * 1024)) * 10) / 10,
-      allocatedMb: Math.round(((data.memory.allocated ?? 0) / (1024 * 1024)) * 10) / 10,
-    };
-  } catch {
-    return null;
-  }
+function countWindowsProcesses(nameWithoutExe: string): number {
+  if (process.platform !== 'win32') return 0;
+  const res = spawnSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `(Get-Process -Name '${nameWithoutExe}' -ErrorAction SilentlyContinue | Measure-Object).Count`,
+    ],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  const parsed = Number.parseInt((res.stdout || '').trim(), 10);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 async function main(): Promise<void> {
@@ -88,9 +78,8 @@ async function main(): Promise<void> {
   }
 
   const tempPortableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotibai-stress-'));
-  const tempDataDir = path.join(tempPortableDir, 'data');
 
-  console.log(`\n=== Spotibai Automated Memory-Leak Stress Test ===`);
+  console.log(`\n=== Spotibai Automated Memory-Leak & Process Stress Test ===`);
   console.log(`Cycles:        ${totalCycles} (sampling every ${sampleEvery})`);
   console.log(`Electron:      ${electronExe}`);
   console.log(`Isolated Dir:  ${tempPortableDir}\n`);
@@ -112,13 +101,6 @@ async function main(): Promise<void> {
     const page = await electronApp.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(1500);
-
-    // Dismiss startup splash if still visible so we can drive the full UI immediately
-    const continueBtn = page.getByRole('button', { name: /Continue Anyway/i });
-    if (await continueBtn.isVisible().catch(() => false)) {
-      await continueBtn.click().catch(() => {});
-      await page.waitForTimeout(200);
-    }
 
     // Create CDP session for forced GC + DOM counters
     const cdp = await page.context().newCDPSession(page);
@@ -142,7 +124,7 @@ async function main(): Promise<void> {
         jsEventListeners: number;
       };
 
-      const telemetry = await page.evaluate(() => {
+      const telemetry = await page.evaluate(async () => {
         const fn = (window as unknown as {
           __spotibaiTelemetry?: () => {
             activeListeners: number;
@@ -151,19 +133,33 @@ async function main(): Promise<void> {
             jsHeapUsedBytes: number;
           };
         }).__spotibaiTelemetry;
-        if (fn) return fn();
-        const perf = performance as Performance & {
-          memory?: { usedJSHeapSize: number };
-        };
-        return {
-          activeListeners: 0,
-          activeRafLoops: 0,
-          liveAudioNodes: 0,
-          jsHeapUsedBytes: perf.memory?.usedJSHeapSize ?? 0,
-        };
+        const base = fn
+          ? fn()
+          : {
+              activeListeners: 0,
+              activeRafLoops: 0,
+              liveAudioNodes: 0,
+              jsHeapUsedBytes:
+                (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory
+                  ?.usedJSHeapSize ?? 0,
+            };
+        let activeYtDlp = 0;
+        try {
+          const st = await (
+            window as unknown as {
+              reZero?: { audioSource?: { getStatus?: () => Promise<{ activeYtDlpProcesses?: number }> } };
+            }
+          ).reZero?.audioSource?.getStatus?.();
+          if (typeof st?.activeYtDlpProcesses === 'number') {
+            activeYtDlp = st.activeYtDlpProcesses;
+          }
+        } catch {
+          // Ignore
+        }
+        return { ...base, activeYtDlp };
       });
 
-      const lavalinkJvm = await queryLavalinkJvmStats(tempDataDir);
+      const osYtDlpProcesses = countWindowsProcesses('yt-dlp');
 
       const sample: TelemetrySample = {
         cycle,
@@ -174,13 +170,13 @@ async function main(): Promise<void> {
         activeListeners: telemetry.activeListeners,
         activeRafLoops: telemetry.activeRafLoops,
         liveAudioNodes: telemetry.liveAudioNodes,
-        lavalinkHeapUsedMb: lavalinkJvm?.usedMb ?? null,
-        lavalinkHeapAllocatedMb: lavalinkJvm?.allocatedMb ?? null,
+        activeYtDlpProcesses: telemetry.activeYtDlp,
+        osYtDlpProcesses,
       };
       samples.push(sample);
 
       console.log(
-        `[cycle ${String(cycle).padStart(4, ' ')}] heap=${sample.jsHeapMb.toFixed(2)}MB  dom=${sample.domNodes}  listeners=${sample.cdpListeners}(hook:${sample.activeListeners})  raf=${sample.activeRafLoops}  audioNodes=${sample.liveAudioNodes}${sample.lavalinkHeapUsedMb !== null ? `  jvm=${sample.lavalinkHeapUsedMb}MB` : ''}`,
+        `[cycle ${String(cycle).padStart(4, ' ')}] heap=${sample.jsHeapMb.toFixed(2)}MB  dom=${sample.domNodes}  listeners=${sample.cdpListeners}(hook:${sample.activeListeners})  raf=${sample.activeRafLoops}  audioNodes=${sample.liveAudioNodes}  ytDlp=${sample.activeYtDlpProcesses}(os:${sample.osYtDlpProcesses})`,
       );
       return sample;
     };
@@ -194,7 +190,7 @@ async function main(): Promise<void> {
 
       if (actionIdx === 1) {
         // 1. Open/close EQ & Speed popover, switch tabs, fire wheel event on Speed ruler
-        const eqBtn = page.locator('button[title*="EQ"], button[aria-label*="EQ"]').first();
+        const eqBtn = page.locator('button[title*="Equalizer"], button[aria-label*="Equalizer"]').first();
         if (await eqBtn.isVisible().catch(() => false)) {
           await eqBtn.click({ force: true }).catch(() => {});
           const speedTab = page.getByRole('button', { name: /Speed & FX/i }).first();
@@ -202,7 +198,9 @@ async function main(): Promise<void> {
             await speedTab.click({ force: true }).catch(() => {});
             const ruler = page.locator('[aria-label*="Speed"], [role="slider"]').first();
             if (await ruler.isVisible().catch(() => false)) {
-              await ruler.dispatchEvent('wheel', { deltaY: cycle % 2 === 0 ? 40 : -40 }).catch(() => {});
+              await ruler
+                .dispatchEvent('wheel', { deltaY: cycle % 2 === 0 ? 40 : -40 })
+                .catch(() => {});
             }
           }
           const eqTab = page.getByRole('button', { name: /^EQ$/i }).first();
@@ -212,11 +210,13 @@ async function main(): Promise<void> {
           await page.keyboard.press('Escape').catch(() => {});
         }
       } else if (actionIdx === 2) {
-        // 2. Navigate to Settings & morph between Settings sections + textures
-        const settingsBtn = page.locator('button[aria-label="Settings"], button[title="Settings"]').first();
+        // 2. Navigate to Settings & morph between Settings sections (including Sources) + textures
+        const settingsBtn = page
+          .locator('button[aria-label="Settings"], button[title="Settings"]')
+          .first();
         if (await settingsBtn.isVisible().catch(() => false)) {
           await settingsBtn.click({ force: true }).catch(() => {});
-          const sectionNames = ['Appearance', 'Playback', 'Cache & Storage', 'Diagnostics'];
+          const sectionNames = ['Appearance', 'Playback', 'Sources', 'Cache & Storage', 'Diagnostics'];
           const pick = sectionNames[(cycle >> 1) % sectionNames.length];
           const secBtn = page.getByRole('button', { name: pick, exact: true }).first();
           if (await secBtn.isVisible().catch(() => false)) {
@@ -224,17 +224,21 @@ async function main(): Promise<void> {
           }
           if (pick === 'Appearance') {
             const texNames = ['Film Grain', 'Topographic', 'Fabric', 'None'];
-            const texBtn = page.getByRole('button', { name: texNames[cycle % texNames.length] }).first();
+            const texBtn = page
+              .getByRole('button', { name: texNames[cycle % texNames.length] })
+              .first();
             if (await texBtn.isVisible().catch(() => false)) {
               await texBtn.click({ force: true }).catch(() => {});
             }
           }
         }
       } else if (actionIdx === 3) {
-        // 3. Navigate Home <-> Library <-> Search (LiquidMorph view switches)
+        // 3. Navigate Home <-> Search <-> Library (LiquidMorph view switches)
         const navLabels = ['Home', 'Search', 'Library'];
         const target = navLabels[cycle % navLabels.length];
-        const navBtn = page.locator(`button[aria-label="${target}"], button[title="${target}"]`).first();
+        const navBtn = page
+          .locator(`button[aria-label="${target}"], button[title="${target}"]`)
+          .first();
         if (await navBtn.isVisible().catch(() => false)) {
           await navBtn.click({ force: true }).catch(() => {});
         }
@@ -242,13 +246,15 @@ async function main(): Promise<void> {
         // 4. Open & close Command Palette (Ctrl+K) + Queue Drawer
         await page.keyboard.press('Control+k').catch(() => {});
         await page.keyboard.press('Escape').catch(() => {});
-        const queueBtn = page.locator('button[aria-label*="Queue"], button[title*="Queue"]').first();
+        const queueBtn = page
+          .locator('button[aria-label*="Queue"], button[title*="Queue"]')
+          .first();
         if (await queueBtn.isVisible().catch(() => false)) {
           await queueBtn.click({ force: true }).catch(() => {});
           await queueBtn.click({ force: true }).catch(() => {});
         }
       } else if (actionIdx === 5) {
-        // 5. Open & close right-click context menu on a track (if visible) or artist link
+        // 5. Open & close right-click context menu on a track (if visible)
         const homeBtn = page.locator('button[aria-label="Home"], button[title="Home"]').first();
         if (await homeBtn.isVisible().catch(() => false)) {
           await homeBtn.click({ force: true }).catch(() => {});
@@ -259,8 +265,10 @@ async function main(): Promise<void> {
           await page.keyboard.press('Escape').catch(() => {});
         }
       } else {
-        // 6. Exercise playback controls (next/prev/play-pause shortcuts & state transitions)
-        const nextBtn = page.locator('button[aria-label*="Next"], button[title*="Next"]').first();
+        // 6. Exercise playback controls (next/prev shortcuts & state transitions)
+        const nextBtn = page
+          .locator('button[aria-label*="Next"], button[title*="Next"]')
+          .first();
         if (await nextBtn.isVisible().catch(() => false)) {
           await nextBtn.click({ force: true }).catch(() => {});
         }
@@ -279,16 +287,17 @@ async function main(): Promise<void> {
     const listenerDelta = final.cdpListeners - warmup.cdpListeners;
     const maxRafLoops = Math.max(...samples.map((s) => s.activeRafLoops));
     const maxAudioNodes = Math.max(...samples.map((s) => s.liveAudioNodes));
-    const maxJvmMb = samples.reduce(
-      (max, s) => (s.lavalinkHeapUsedMb !== null ? Math.max(max, s.lavalinkHeapUsedMb) : max),
-      0,
-    );
+    const maxActiveYtDlp = Math.max(...samples.map((s) => s.activeYtDlpProcesses));
+    const finalOsYtDlp = final.osYtDlpProcesses;
+    const osJavaProcesses = countWindowsProcesses('java');
 
     const passed =
       heapDeltaMb <= 25 &&
       domDelta <= 1500 &&
       final.activeRafLoops <= 8 &&
-      maxJvmMb <= 512;
+      final.activeYtDlpProcesses === 0 &&
+      finalOsYtDlp === 0 &&
+      osJavaProcesses === 0;
 
     const report = {
       timestamp: new Date().toISOString(),
@@ -307,7 +316,9 @@ async function main(): Promise<void> {
         listenerDelta,
         maxRafLoops,
         maxAudioNodes,
-        maxLavalinkJvmMb: maxJvmMb || null,
+        maxActiveYtDlpProcesses: maxActiveYtDlp,
+        finalOsYtDlpProcesses: finalOsYtDlp,
+        osJavaProcesses,
       },
       samples,
     };
@@ -321,33 +332,38 @@ async function main(): Promise<void> {
     );
 
     const mdLines = [
-      '# Spotibai Memory-Leak Stress Test Results',
+      '# Spotibai Memory-Leak & Process Stress Test Results',
       '',
       `- **Date:** ${report.timestamp}`,
       `- **Total Cycles:** ${totalCycles} (sampled every ${sampleEvery} cycles with forced GC)`,
-      `- **Status:** ${passed ? 'PASS (Flat memory trend after GC)' : 'FAIL (Potential leak detected)'}`,
+      `- **Status:** ${passed ? 'PASS (Flat memory trend after GC, 0 leaked processes)' : 'FAIL (Potential leak detected)'}`,
       `- **JS Heap (warm-up → final):** ${warmup.jsHeapMb.toFixed(2)} MB → ${final.jsHeapMb.toFixed(2)} MB (Δ ${heapDeltaMb >= 0 ? '+' : ''}${heapDeltaMb.toFixed(2)} MB)`,
       `- **DOM Nodes (warm-up → final):** ${warmup.domNodes} → ${final.domNodes} (Δ ${domDelta >= 0 ? '+' : ''}${domDelta})`,
       `- **CDP Event Listeners (warm-up → final):** ${warmup.cdpListeners} → ${final.cdpListeners} (Δ ${listenerDelta >= 0 ? '+' : ''}${listenerDelta})`,
       `- **Max Active rAF Loops:** ${maxRafLoops}`,
       `- **Max Live AudioNodes:** ${maxAudioNodes}`,
-      `- **Max Lavalink JVM Heap:** ${maxJvmMb > 0 ? `${maxJvmMb.toFixed(1)} MB / 512 MB (-Xmx512m)` : 'N/A (isolated renderer-only run)'}`,
+      `- **Leaked \`yt-dlp.exe\` Processes:** ${final.activeYtDlpProcesses} in-app / ${finalOsYtDlp} OS (peak ${maxActiveYtDlp})`,
+      `- **OS \`java.exe\` Processes:** ${osJavaProcesses} (zero Java runtime)`,
       '',
-      '| Cycle | Elapsed (s) | JS Heap (MB) | DOM Nodes | CDP Listeners | Hook Listeners | rAF Loops | AudioNodes |',
-      '|------:|------------:|-------------:|----------:|--------------:|---------------:|----------:|-----------:|',
+      '| Cycle | Elapsed (s) | JS Heap (MB) | DOM Nodes | CDP Listeners | Hook Listeners | rAF Loops | AudioNodes | yt-dlp |',
+      '|------:|------------:|-------------:|----------:|--------------:|---------------:|----------:|-----------:|-------:|',
       ...samples.map(
         (s) =>
-          `| ${s.cycle} | ${s.elapsedSec.toFixed(1)} | ${s.jsHeapMb.toFixed(2)} | ${s.domNodes} | ${s.cdpListeners} | ${s.activeListeners} | ${s.activeRafLoops} | ${s.liveAudioNodes} |`,
+          `| ${s.cycle} | ${s.elapsedSec.toFixed(1)} | ${s.jsHeapMb.toFixed(2)} | ${s.domNodes} | ${s.cdpListeners} | ${s.activeListeners} | ${s.activeRafLoops} | ${s.liveAudioNodes} | ${s.activeYtDlpProcesses}/${s.osYtDlpProcesses} |`,
       ),
       '',
     ];
     fs.writeFileSync(path.join(docsDir, 'stress-test-results.md'), mdLines.join('\n'), 'utf8');
 
     console.log(`\n=== Stress Test Summary ===`);
-    console.log(`Result:     ${passed ? 'PASS' : 'FAIL'}`);
-    console.log(`Heap Delta: ${heapDeltaMb >= 0 ? '+' : ''}${heapDeltaMb.toFixed(2)} MB (${warmup.jsHeapMb} -> ${final.jsHeapMb} MB)`);
-    console.log(`DOM Delta:  ${domDelta >= 0 ? '+' : ''}${domDelta}`);
-    console.log(`Report:     docs/stress-test-results.md\n`);
+    console.log(`Result:       ${passed ? 'PASS' : 'FAIL'}`);
+    console.log(
+      `Heap Delta:   ${heapDeltaMb >= 0 ? '+' : ''}${heapDeltaMb.toFixed(2)} MB (${warmup.jsHeapMb} -> ${final.jsHeapMb} MB)`,
+    );
+    console.log(`DOM Delta:    ${domDelta >= 0 ? '+' : ''}${domDelta}`);
+    console.log(`yt-dlp Leaks: ${final.activeYtDlpProcesses} in-app / ${finalOsYtDlp} OS`);
+    console.log(`java.exe:     ${osJavaProcesses}`);
+    console.log(`Report:       docs/stress-test-results.md\n`);
 
     if (!passed) {
       process.exitCode = 1;

@@ -101,19 +101,18 @@ export class TrayController {
 
     const cleanTitle = this.state.trackTitle ? stripEmojis(this.state.trackTitle) : '';
     const statusLine = this.state.connected
-      ? 'Spotibai — Connected to Kaijin'
+      ? 'Spotibai — Ready'
       : 'Spotibai — Offline';
     const tooltip = cleanTitle
-      ? `${statusLine}\n${this.state.playing ? 'Playing: ' : 'Paused: '}${cleanTitle}`
+      ? `${statusLine}\n${this.state.playing ? 'Now Playing: ' : 'Paused: '}${cleanTitle}`
       : statusLine;
 
     this.tray.setToolTip(tooltip.slice(0, 127));
 
     const trackHeader = cleanTitle
-      ? truncateLabel(`${this.state.playing ? 'Playing: ' : 'Paused: '}${cleanTitle}`)
-      : this.state.connected
-        ? 'Idle — No Track Playing'
-        : 'Spotibai — Offline';
+      ? truncateLabel(`${this.state.playing ? 'Now Playing: ' : 'Paused: '}${cleanTitle}`)
+      : statusLine;
+    const mediaEnabled = this.state.connected || Boolean(cleanTitle);
 
     const menu = Menu.buildFromTemplate([
       {
@@ -123,17 +122,17 @@ export class TrayController {
       { type: 'separator' },
       {
         label: this.state.playing ? 'Pause' : 'Play / Pause',
-        enabled: this.state.connected,
+        enabled: mediaEnabled,
         click: () => this.callbacks.onMediaAction('toggle'),
       },
       {
         label: 'Next Track',
-        enabled: this.state.connected,
+        enabled: mediaEnabled,
         click: () => this.callbacks.onMediaAction('next'),
       },
       {
         label: 'Previous Track',
-        enabled: this.state.connected,
+        enabled: mediaEnabled,
         click: () => this.callbacks.onMediaAction('previous'),
       },
       { type: 'separator' },

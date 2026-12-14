@@ -1,4 +1,4 @@
-import type { Track } from '@kaijin-re-zero/shared';
+import { parseCanonicalTrackId, toCanonicalTrackId, type Track } from '@kaijin-re-zero/shared';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('services:fast-youtube');
@@ -152,11 +152,15 @@ function isElectronCompatibleAudioMime(mimeType: string): boolean {
 }
 
 /**
- * Extracts an 11-character YouTube video ID from a URL or bare identifier.
+ * Extracts an 11-character YouTube video ID from a URL, canonical `yt:<id>`, or bare identifier.
  */
 export function extractYoutubeVideoId(input: string | null | undefined): string | null {
   if (!input) return null;
   const trimmed = input.trim();
+  const canonical = parseCanonicalTrackId(trimmed);
+  if (canonical.prefix === 'yt' && /^[A-Za-z0-9_-]{11}$/.test(canonical.rawId)) {
+    return canonical.rawId;
+  }
   if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) {
     return trimmed;
   }
@@ -401,8 +405,8 @@ function readRunsText(obj: unknown): string {
 }
 
 /**
- * Fast direct YouTube search (~500-850ms) bypassing Lavalink's yt-dlp search subprocess.
- * Caps results to `limit` (default 15) and skips any secondary metadata fetches.
+ * Fast direct YouTube HTML search fallback (~500-850ms).
+ * Caps results to `limit` (default 15) and skips secondary metadata fetches.
  */
 export async function fastYoutubeSearch(
   query: string,
@@ -514,7 +518,7 @@ export async function fastYoutubeSearch(
 
       tracks.push({
         encoded: '',
-        identifier: vr.videoId,
+        identifier: toCanonicalTrackId(source, vr.videoId),
         title,
         author,
         durationMs,
@@ -654,7 +658,7 @@ export async function fetchYoutubeRelatedTracks(
 
       tracks.push({
         encoded: '',
-        identifier: id,
+        identifier: toCanonicalTrackId('youtube', id),
         title,
         author,
         durationMs,

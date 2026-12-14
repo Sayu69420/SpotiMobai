@@ -14,13 +14,13 @@ export function registerHealthRoutes(
   app.get('/api/health', async (req): Promise<HealthStatus> => {
     const token = extractRequestToken(req, false);
     const authenticated = verifyToken(token, deps.config.bridgeToken);
-    const llStatus = deps.controller.getLavalinkStatus();
+    const audioEngine = deps.controller.getAudioEngineStatus();
     return {
       ok: true,
       service: 'kaijin',
       version: deps.config.version,
-      lavalinkConnected: deps.controller.isLavalinkConnected(),
-      lavalinkStatus: llStatus.state,
+      engineReady: deps.controller.isAudioEngineReady(),
+      audioEngine,
       authenticated,
     };
   });

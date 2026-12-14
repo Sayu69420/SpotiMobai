@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const listeningHistory = sqliteTable(
   'listening_history',
@@ -173,6 +173,26 @@ export const localCache = sqliteTable(
   ],
 );
 
+export const spotifyMirrorCache = sqliteTable(
+  'spotify_mirror_cache',
+  {
+    spotifyId: text('spotify_id').primaryKey(),
+    isrc: text('isrc'),
+    ytVideoId: text('yt_video_id').notNull(),
+    confidenceScore: real('confidence_score').notNull().default(0),
+    title: text('title').notNull(),
+    artist: text('artist').notNull(),
+    durationMs: integer('duration_ms').notNull().default(0),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (table) => [
+    index('idx_spotify_mirror_expires').on(table.expiresAt),
+  ],
+);
+
 export const schema = {
   listeningHistory,
   favorites,
@@ -185,4 +205,5 @@ export const schema = {
   trackVolumes,
   dailyMixCache,
   localCache,
+  spotifyMirrorCache,
 };

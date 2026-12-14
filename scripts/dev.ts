@@ -4,14 +4,13 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { YTDLP_PATH } from './setup.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SHARED_DIST_ENTRY = path.join(REPO_ROOT, 'packages', 'shared', 'dist', 'index.js');
 const RE_ZERO_DIR = path.join(REPO_ROOT, 'apps', 're-zero');
-const LAVALINK_DIR = path.join(REPO_ROOT, 'infra', 'lavalink');
-const DOCKER_COMPOSE_FILE = path.join(LAVALINK_DIR, 'docker-compose.yml');
 const VITE_DEV_URL = 'http://127.0.0.1:5173';
 
 const ANSI = {
@@ -61,69 +60,6 @@ function runNpmSync(npmArgs: string[], env: NodeJS.ProcessEnv = process.env): nu
     shell: false,
   });
   return res.status ?? 1;
-}
-
-function isDockerAvailable(): boolean {
-  try {
-    const res = spawnSync('docker', ['info'], {
-      stdio: 'ignore',
-      windowsHide: true,
-      timeout: 5000,
-    });
-    return res.status === 0;
-  } catch {
-    return false;
-  }
-}
-
-async function checkLavalinkVersion(
-  host: string,
-  port: string,
-  password: string,
-): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
-  try {
-    const res = await fetch(`http://${host}:${port}/version`, {
-      headers: { Authorization: password },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    return (await res.text()).trim();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function waitForLavalink(
-  host: string,
-  port: string,
-  password: string,
-  timeoutMs = 90_000,
-): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  let attempt = 0;
-
-  while (Date.now() < deadline) {
-    if (shuttingDown) {
-      throw new Error('Aborted while waiting for Lavalink');
-    }
-    const version = await checkLavalinkVersion(host, port, password);
-    if (version) {
-      return version;
-    }
-    attempt += 1;
-    if (attempt % 5 === 0) {
-      logPrefixed('dev', ANSI.dim, `Waiting for Lavalink at http://${host}:${port}/version ...`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-
-  throw new Error(
-    `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Lavalink at http://${host}:${port}/version`,
-  );
 }
 
 async function waitForHttpReady(url: string, label: string, timeoutMs = 60_000): Promise<void> {
@@ -246,22 +182,6 @@ function resolveElectronBinary(): string {
   return resolved;
 }
 
-function resolveLavalinkMode(): 'docker' | 'local' {
-  const configured = (process.env.LAVALINK_MODE || 'auto').trim().toLowerCase();
-  if (configured === 'docker') {
-    if (!isDockerAvailable()) {
-      throw new Error(
-        'LAVALINK_MODE=docker is set, but Docker is not running. Start Docker Desktop or set LAVALINK_MODE=local in .env.',
-      );
-    }
-    return 'docker';
-  }
-  if (configured === 'local') {
-    return 'local';
-  }
-  return isDockerAvailable() ? 'docker' : 'local';
-}
-
 async function main(): Promise<void> {
   const envPath = path.join(REPO_ROOT, '.env');
   if (fs.existsSync(envPath)) {
@@ -270,14 +190,22 @@ async function main(): Promise<void> {
     logPrefixed(
       'dev',
       ANSI.yellow,
-      'Warning: root .env not found. Run `npm run setup` to download Lavalink/JRE and create config.',
+      'Warning: root .env not found. Run `npm run setup` to download pinned yt-dlp.exe and create config.',
+    );
+  }
+
+  if (!fs.existsSync(YTDLP_PATH)) {
+    logPrefixed(
+      'dev',
+      ANSI.yellow,
+      'Warning: infra/bin/yt-dlp.exe not found. Fallback extraction will be unavailable until you run `npm run setup`.',
     );
   }
 
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
 
-  // Ensure @kaijin-re-zero/shared is built before starting any workspace
+  // Ensure @kaijin-re-zero/shared is built before starting workspaces
   if (!fs.existsSync(SHARED_DIST_ENTRY)) {
     logPrefixed('dev', ANSI.green, 'Building @kaijin-re-zero/shared (dist/ missing)...');
     const code = runNpmSync(['run', 'build:shared']);
@@ -286,90 +214,34 @@ async function main(): Promise<void> {
     }
   }
 
-  const lavalinkHost = process.env.LAVALINK_HOST?.trim() || '127.0.0.1';
-  const lavalinkPort = process.env.LAVALINK_PORT?.trim() || '2333';
-  const lavalinkPassword = process.env.LAVALINK_PASSWORD?.trim() || '';
-  const lavalinkOnly = process.argv.includes('--lavalink-only');
+  const standaloneBackend = process.argv.includes('--standalone-backend');
   const noReZero = process.argv.includes('--no-re-zero');
 
-  const resolvedMode = resolveLavalinkMode();
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
-    LAVALINK_MODE: resolvedMode,
-    LAVALINK_HOST: lavalinkHost,
-    LAVALINK_PORT: lavalinkPort,
-    LAVALINK_PASSWORD: lavalinkPassword,
+    SPOTIBAI_PROJECT_ROOT: REPO_ROOT,
+    ...(standaloneBackend ? { SPOTIBAI_EXTERNAL_BACKEND: '1' } : {}),
   };
 
-  // 1. Start or reuse Lavalink v4
-  const existingVersion = await checkLavalinkVersion(lavalinkHost, lavalinkPort, lavalinkPassword);
-  if (existingVersion) {
-    logPrefixed(
-      'dev',
-      ANSI.green,
-      `Reusing already-running Lavalink v${existingVersion} at http://${lavalinkHost}:${lavalinkPort}`,
+  // Optional: standalone backend server (by default, Electron main hosts the audio engine in-process)
+  if (standaloneBackend) {
+    logPrefixed('dev', ANSI.green, 'Launching standalone Kaijin backend (--standalone-backend)...');
+    const kaijinChild = spawnNpmTagged(
+      'kaijin',
+      ANSI.cyan,
+      ['--workspace=@kaijin-re-zero/kaijin', 'run', 'dev'],
+      { env: childEnv },
     );
-  } else if (resolvedMode === 'docker') {
-    logPrefixed('dev', ANSI.green, 'Starting Lavalink via Docker Compose...');
-    const composeRes = spawnSync(
-      'docker',
-      ['compose', '-f', DOCKER_COMPOSE_FILE, 'up', '-d'],
-      {
-        cwd: LAVALINK_DIR,
-        env: childEnv,
-        stdio: 'inherit',
-      },
-    );
-    if (composeRes.status !== 0) {
-      throw new Error(`docker compose up failed with exit code ${composeRes.status}`);
-    }
-    const version = await waitForLavalink(lavalinkHost, lavalinkPort, lavalinkPassword);
-    logPrefixed('dev', ANSI.green, `Lavalink v${version} (Docker) is ready!`);
-  } else {
-    logPrefixed('dev', ANSI.green, 'Starting Lavalink locally with Java 21...');
-    const lavalinkChild = spawnNpmTagged('lavalink', ANSI.yellow, ['run', 'lavalink:local'], {
-      env: childEnv,
-    });
 
-    lavalinkChild.on('exit', (code) => {
+    kaijinChild.on('exit', (code) => {
       if (!shuttingDown) {
-        logPrefixed(
-          'lavalink',
-          ANSI.red,
-          `Exited unexpectedly with code ${code ?? 'unknown'}`,
-          true,
-        );
-        shutdown(code ?? 1);
+        logPrefixed('kaijin', ANSI.red, `Exited with code ${code ?? 0}`, code !== 0);
       }
     });
-
-    const version = await waitForLavalink(lavalinkHost, lavalinkPort, lavalinkPassword);
-    logPrefixed('dev', ANSI.green, `Lavalink v${version} (local Java 21) is ready!`);
   }
 
-  if (lavalinkOnly) {
-    logPrefixed('dev', ANSI.green, 'Running in --lavalink-only mode. Press Ctrl+C to stop.');
-    return;
-  }
-
-  // 2. Start Kaijin (local audio bridge + SQLite on 127.0.0.1:4789)
-  logPrefixed('dev', ANSI.green, 'Launching Kaijin local bridge...');
-  const kaijinChild = spawnNpmTagged(
-    'kaijin',
-    ANSI.cyan,
-    ['--workspace=@kaijin-re-zero/kaijin', 'run', 'dev'],
-    { env: childEnv },
-  );
-
-  kaijinChild.on('exit', (code) => {
-    if (!shuttingDown) {
-      logPrefixed('kaijin', ANSI.red, `Exited with code ${code ?? 0}`, code !== 0);
-    }
-  });
-
-  // 3. Build Re-Zero Electron bundle, start Vite, wait for 127.0.0.1:5173, launch Electron
   if (!noReZero) {
-    logPrefixed('dev', ANSI.green, 'Building Re-Zero Electron main & preload bundles...');
+    logPrefixed('dev', ANSI.green, 'Building Spotibai Electron main & preload bundles...');
     const electronBuildCode = runNpmSync(
       ['--workspace=@kaijin-re-zero/re-zero', 'run', 'build:electron'],
       childEnv,
@@ -378,7 +250,7 @@ async function main(): Promise<void> {
       throw new Error(`Re-Zero build:electron failed with exit code ${electronBuildCode}`);
     }
 
-    logPrefixed('dev', ANSI.green, `Starting Re-Zero Vite dev server at ${VITE_DEV_URL}...`);
+    logPrefixed('dev', ANSI.green, `Starting Spotibai Vite dev server at ${VITE_DEV_URL}...`);
     const viteChild = spawnNpmTagged(
       'vite',
       ANSI.blue,
@@ -393,10 +265,16 @@ async function main(): Promise<void> {
       }
     });
 
-    await waitForHttpReady(VITE_DEV_URL, 'Re-Zero Vite server');
+    await waitForHttpReady(VITE_DEV_URL, 'Spotibai Vite server');
 
     const electronBin = resolveElectronBinary();
-    logPrefixed('dev', ANSI.green, 'Launching Re-Zero Electron desktop client...');
+    logPrefixed(
+      'dev',
+      ANSI.green,
+      standaloneBackend
+        ? 'Launching Spotibai Electron desktop client (external backend mode)...'
+        : 'Launching Spotibai Electron desktop client (in-process audio engine)...',
+    );
     const electronChild = spawnTagged('re-zero', ANSI.magenta, electronBin, ['.'], {
       cwd: RE_ZERO_DIR,
       env: {

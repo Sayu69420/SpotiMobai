@@ -1,6 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopPreferences, HotkeysConfig, ThemeMode } from '@kaijin-re-zero/shared';
-import type { BackendStartupStatus } from './backendManager';
+import type {
+  AudioEngineStatus,
+  DesktopPreferences,
+  HotkeysConfig,
+  SearchFilterSource,
+  SearchResult,
+  ThemeMode,
+  YtDlpCheckUpdateResponse,
+  YtDlpUpdateResponse,
+} from '@kaijin-re-zero/shared';
+import type {
+  AudioSourceRuntimeUrl,
+  AudioSourceUrlResolution,
+  EngineStartupStatus,
+} from './engineHost';
 import type { HotkeyAction, HotkeyRegisterResult } from './hotkeys';
 import type { MiniPlayerCommand, MiniPlayerStateSnapshot } from './miniWindow';
 
@@ -89,9 +102,9 @@ const reZeroApi = {
     clear: (): Promise<boolean> => ipcRenderer.invoke('backgrounds:clear'),
   },
   backend: {
-    getStatus: (): Promise<BackendStartupStatus> => ipcRenderer.invoke('backend:get-status'),
-    onStatusChange: (cb: (status: BackendStartupStatus) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, status: BackendStartupStatus) => {
+    getStatus: (): Promise<EngineStartupStatus> => ipcRenderer.invoke('backend:get-status'),
+    onStatusChange: (cb: (status: EngineStartupStatus) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, status: EngineStartupStatus) => {
         cb(status);
       };
       ipcRenderer.on('backend:status', listener);
@@ -99,13 +112,30 @@ const reZeroApi = {
         ipcRenderer.removeListener('backend:status', listener);
       };
     },
-    restart: (): Promise<BackendStartupStatus> => ipcRenderer.invoke('backend:restart'),
+    restart: (): Promise<EngineStartupStatus> => ipcRenderer.invoke('backend:restart'),
     getLogs: (): Promise<string[]> => ipcRenderer.invoke('backend:get-logs'),
+  },
+  audioSource: {
+    getStatus: (): Promise<AudioEngineStatus> => ipcRenderer.invoke('audio-source:get-status'),
+    search: (
+      query: string,
+      source: SearchFilterSource = 'all',
+      limit = 15,
+    ): Promise<SearchResult> => ipcRenderer.invoke('audio-source:search', query, source, limit),
+    resolveUrl: (url: string): Promise<AudioSourceUrlResolution> =>
+      ipcRenderer.invoke('audio-source:resolve-url', url),
+    checkYtDlpUpdate: (): Promise<YtDlpCheckUpdateResponse> =>
+      ipcRenderer.invoke('audio-source:check-ytdlp-update'),
+    updateYtDlp: (): Promise<YtDlpUpdateResponse> =>
+      ipcRenderer.invoke('audio-source:update-ytdlp'),
+    getRuntimeUrl: (): Promise<AudioSourceRuntimeUrl> =>
+      ipcRenderer.invoke('audio-source:get-runtime-url'),
   },
   splash: {
     setExpanded: (expanded: boolean): Promise<void> =>
       ipcRenderer.invoke('splash:set-expanded', Boolean(expanded)),
     abort: (): Promise<void> => ipcRenderer.invoke('splash:abort'),
+    openOffline: (): Promise<void> => ipcRenderer.invoke('splash:open-offline'),
   },
   miniPlayer: {
     pushState: (state: MiniPlayerStateSnapshot): void => {

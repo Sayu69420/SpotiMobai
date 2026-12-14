@@ -4,10 +4,10 @@ Thank you for your interest in contributing to Spotibai!
 
 ## Prerequisites
 - **Windows 10/11 (x64)**
-- **Node.js `>= 22.12.0`** (see `.nvmrc`)
+- **Node.js `>= 24.0.0`** (see `.nvmrc`)
 - **Git**
 
-> Java does **not** need to be pre-installed — `npm run setup` automatically downloads pinned Lavalink v4 and builds a minimal trimmed Eclipse Temurin JRE 21 (`jlink`) with SHA-256 verification.
+> Zero Java or external server installation required — `npm run setup` automatically downloads the pinned `yt-dlp.exe` fallback binary with SHA-256 verification.
 
 ## One-Command Local Setup
 ```bash
@@ -21,7 +21,7 @@ npm run dev
 ## Branch & Commit Conventions
 - Create a topic branch from `main` (e.g. `feat/eq-preset`, `fix/seek-clamping`).
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat(...)`, `fix(...)`, `perf(...)`, `test(...)`, `docs(...)`, `build(...)`, `chore(...)`.
-- Never commit `.env`, SQLite databases (`data/`), downloaded binaries (`infra/lavalink/.bin/`, `infra/lavalink/jre/`), or signing certificates.
+- Never commit `.env`, SQLite databases (`data/`), downloaded binaries (`infra/bin/`), or signing certificates.
 
 ## Running Checks & Tests
 ```bash
@@ -29,7 +29,7 @@ npm run dev
 npm run typecheck
 
 # Run all unit & integration tests
-node --import tsx --test apps/kaijin/tests/*.test.ts apps/re-zero/tests/*.test.ts
+npm test
 
 # Production build
 npm run build

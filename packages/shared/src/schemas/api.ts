@@ -18,8 +18,14 @@ import {
   CacheMaxSizeGbSchema,
   LoudnessModeSchema,
   SpeedFxPrefsSchema,
+  SpotifyModeSchema,
+  YtDlpSourceSchema,
 } from './settings.js';
-import { LocalAudioFileSchema, SearchSourceSchema, TrackSchema } from './track.js';
+import {
+  LocalAudioFileSchema,
+  SearchFilterSourceSchema,
+  TrackSchema,
+} from './track.js';
 
 // --- Standard Error Envelope ---
 
@@ -46,6 +52,8 @@ export const PatchSettingsRequestSchema = z.object({
   loudnessMode: LoudnessModeSchema.optional(),
   smoothVolumeRamp: z.boolean().optional(),
   lanRemoteEnabled: z.boolean().optional(),
+  spotifyClientId: z.string().trim().optional(),
+  spotifyClientSecret: z.string().trim().optional(),
 });
 export type PatchSettingsRequest = z.infer<typeof PatchSettingsRequestSchema>;
 
@@ -127,7 +135,7 @@ export const QueuePlayRequestSchema = z.object({
   query: z.string().min(1).optional(),
   track: TrackSchema.optional(),
   tracks: z.array(TrackSchema).optional(),
-  source: SearchSourceSchema.optional(),
+  source: SearchFilterSourceSchema.optional(),
   mode: QueuePlayModeSchema.optional(),
 });
 export type QueuePlayRequest = z.infer<typeof QueuePlayRequestSchema>;
@@ -154,7 +162,7 @@ export type QueueMoveRequest = z.infer<typeof QueueMoveRequestSchema>;
 
 export const SearchQuerySchema = z.object({
   q: z.string().min(1),
-  source: SearchSourceSchema.optional(),
+  source: SearchFilterSourceSchema.optional(),
   limit: z.coerce.number().int().min(1).max(50).optional(),
 });
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
@@ -366,3 +374,39 @@ export const ClearHistoryResponseSchema = z.object({
   deletedCount: z.number().int().nonnegative(),
 });
 export type ClearHistoryResponse = z.infer<typeof ClearHistoryResponseSchema>;
+
+// --- Audio Sources & Engine Management ---
+
+export const SpotifyCredentialsRequestSchema = z.object({
+  clientId: z.string().trim().optional(),
+  clientSecret: z.string().trim().optional(),
+  clear: z.boolean().optional(),
+});
+export type SpotifyCredentialsRequest = z.infer<typeof SpotifyCredentialsRequestSchema>;
+
+export const SpotifyCredentialsResponseSchema = z.object({
+  configured: z.boolean(),
+  mode: SpotifyModeSchema,
+  clientIdPreview: z.string().nullable(),
+});
+export type SpotifyCredentialsResponse = z.infer<typeof SpotifyCredentialsResponseSchema>;
+
+export const YtDlpCheckUpdateResponseSchema = z.object({
+  currentVersion: z.string().nullable(),
+  latestVersion: z.string().nullable(),
+  updateAvailable: z.boolean(),
+  releaseUrl: z.string().nullable(),
+  source: YtDlpSourceSchema,
+  error: z.string().nullable().optional(),
+});
+export type YtDlpCheckUpdateResponse = z.infer<typeof YtDlpCheckUpdateResponseSchema>;
+
+export const YtDlpUpdateResponseSchema = z.object({
+  updated: z.boolean(),
+  previousVersion: z.string().nullable(),
+  version: z.string().nullable(),
+  path: z.string().nullable(),
+  source: YtDlpSourceSchema,
+  message: z.string(),
+});
+export type YtDlpUpdateResponse = z.infer<typeof YtDlpUpdateResponseSchema>;

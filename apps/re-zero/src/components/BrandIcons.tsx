@@ -1,10 +1,27 @@
 import React from 'react';
-import type { SearchSource } from '@kaijin-re-zero/shared';
+import type { SearchFilterSource, SearchSource } from '@kaijin-re-zero/shared';
 
 interface IconProps {
   size?: number;
   className?: string;
 }
+
+/** Balanced 4-node grid mark representing all music sources */
+export const AllSourcesMark: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+  >
+    <rect x="3" y="3" width="8" height="8" rx="2.2" />
+    <rect x="13" y="3" width="8" height="8" rx="2.2" opacity="0.72" />
+    <rect x="3" y="13" width="8" height="8" rx="2.2" opacity="0.72" />
+    <rect x="13" y="13" width="8" height="8" rx="2.2" />
+  </svg>
+);
 
 /** Authentic YouTube rounded play rectangle */
 export const YouTubeMark: React.FC<IconProps> = ({ size = 14, className }) => (
@@ -76,12 +93,31 @@ export const LocalPcMark: React.FC<IconProps> = ({ size = 14, className }) => (
   </svg>
 );
 
+/** Subtle hue-tinted brand badge classes meeting WCAG AA contrast in Light & Dark modes */
+export function getSourceBadgeClass(source: SearchSource): string {
+  switch (source) {
+    case 'spotify':
+      return 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300';
+    case 'soundcloud':
+      return 'bg-orange-500/12 text-orange-700 dark:bg-orange-400/14 dark:text-orange-300';
+    case 'ytmusic':
+    case 'youtube':
+      return 'bg-rose-500/10 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300';
+    case 'local':
+      return 'bg-sky-500/10 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300';
+    default:
+      return 'bg-black/[0.05] text-[#4B4B52] dark:bg-white/[0.09] dark:text-[#C4C4CC]';
+  }
+}
+
 export const SourceBrandMark: React.FC<{
-  source: SearchSource;
+  source: SearchFilterSource;
   size?: number;
   className?: string;
 }> = ({ source, size = 13, className }) => {
   switch (source) {
+    case 'all':
+      return <AllSourcesMark size={size} className={className} />;
     case 'ytmusic':
       return <YouTubeMusicMark size={size} className={className} />;
     case 'youtube':

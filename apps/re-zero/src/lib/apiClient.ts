@@ -1,5 +1,6 @@
 import {
   ArtistProfileSchema,
+  AudioEngineStatusSchema,
   BridgeSettingsSchema,
   CachedTracksResponseSchema,
   ClearHistoryResponseSchema,
@@ -30,9 +31,13 @@ import {
   RelatedTracksResponseSchema,
   RemoteStatusSchema,
   SearchResultSchema,
+  SpotifyCredentialsResponseSchema,
+  YtDlpCheckUpdateResponseSchema,
+  YtDlpUpdateResponseSchema,
   type AddPlaylistTracksRequest,
   type ApiError,
   type ArtistProfile,
+  type AudioEngineStatus,
   type BridgeSettings,
   type CachedTracksResponse,
   type ClearHistoryResponse,
@@ -86,10 +91,14 @@ import {
   type RelatedTracksResponse,
   type RemoteStatus,
   type ReorderPlaylistTracksRequest,
+  type SearchFilterSource,
   type SearchResult,
-  type SearchSource,
+  type SpotifyCredentialsRequest,
+  type SpotifyCredentialsResponse,
   type Track,
   type UpdatePlaylistRequest,
+  type YtDlpCheckUpdateResponse,
+  type YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
 import type { z } from 'zod';
 
@@ -128,6 +137,18 @@ function safeParseResponse<T>(schema: z.ZodType<T> | undefined, data: unknown, e
 export class KaijinApiClient {
   private baseUrl: string = DEFAULT_BRIDGE_URL;
   private token = '';
+  private artistBrowseIds = new Map<string, string>();
+
+  rememberArtistBrowseId(artistName: string, browseId?: string | null): void {
+    const key = artistName.trim().toLowerCase();
+    const cleanId = browseId?.trim();
+    if (!key || !cleanId) return;
+    if (this.artistBrowseIds.size >= 100) {
+      const oldest = this.artistBrowseIds.keys().next().value;
+      if (oldest !== undefined) this.artistBrowseIds.delete(oldest);
+    }
+    this.artistBrowseIds.set(key, cleanId);
+  }
 
   configure(baseUrl: string, token: string): void {
     this.baseUrl = (baseUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
@@ -155,6 +176,7 @@ export class KaijinApiClient {
     if (track.artworkUrl) url.searchParams.set('artworkUrl', track.artworkUrl.slice(0, 300));
     if (track.durationMs > 0) url.searchParams.set('durationMs', String(Math.round(track.durationMs)));
     if (track.source) url.searchParams.set('source', track.source);
+    if (track.isrc) url.searchParams.set('isrc', track.isrc);
     if (opts?.refresh) url.searchParams.set('refresh', '1');
     if (opts?.attempt !== undefined) url.searchParams.set('attempt', String(opts.attempt));
     if (opts?.prefer) url.searchParams.set('prefer', opts.prefer);
@@ -182,6 +204,11 @@ export class KaijinApiClient {
         identifier: track.identifier,
         uri: track.uri ?? undefined,
         localPath: track.localPath ?? undefined,
+        source: track.source,
+        title: track.title ? track.title.slice(0, 140) : undefined,
+        author: track.author ? track.author.slice(0, 100) : undefined,
+        durationMs: track.durationMs > 0 ? Math.round(track.durationMs) : undefined,
+        isrc: track.isrc ?? undefined,
       },
     });
   }
@@ -466,7 +493,7 @@ export class KaijinApiClient {
 
   search(
     q: string,
-    source?: SearchSource,
+    source?: SearchFilterSource,
     limit = 15,
     signal?: AbortSignal,
   ): Promise<SearchResult> {
@@ -489,20 +516,30 @@ export class KaijinApiClient {
   }
 
   prefetchAudioStreams(
-    tracks: Array<Pick<Track, 'identifier' | 'uri' | 'localPath'>>,
+    tracks: Array<
+      Pick<Track, 'identifier' | 'uri' | 'localPath'> &
+        Partial<Pick<Track, 'source' | 'title' | 'author' | 'durationMs' | 'isrc'>>
+    >,
+    signal?: AbortSignal,
   ): Promise<{ queued: number }> {
     const payload = tracks
-      .filter((t) => !t.localPath && (t.uri || t.identifier))
+      .filter((t) => !t.localPath && t.source !== 'local' && (t.uri || t.identifier))
       .slice(0, 4)
       .map((t) => ({
         identifier: t.identifier,
         uri: t.uri ?? undefined,
         localPath: t.localPath ?? undefined,
+        source: t.source,
+        title: t.title,
+        author: t.author,
+        durationMs: t.durationMs,
+        isrc: t.isrc ?? undefined,
       }));
     if (payload.length === 0) return Promise.resolve({ queued: 0 });
     return this.request<{ queued: number }>('/api/audio/prefetch', {
       method: 'POST',
       body: { tracks: payload },
+      signal,
     });
   }
 
@@ -738,10 +775,70 @@ export class KaijinApiClient {
     });
   }
 
-  getArtistProfile(artistName: string, refresh = false): Promise<ArtistProfile> {
+  getArtistProfile(
+    artistName: string,
+    refresh = false,
+    browseId?: string | null,
+  ): Promise<ArtistProfile> {
+    const resolvedBrowseId =
+      browseId?.trim() || this.artistBrowseIds.get(artistName.trim().toLowerCase()) || undefined;
     return this.request<ArtistProfile>(`/api/artists/${encodeURIComponent(artistName)}`, {
-      query: refresh ? { refresh: 'true' } : undefined,
+      query: {
+        refresh: refresh ? 'true' : undefined,
+        browseId: resolvedBrowseId,
+      },
       schema: ArtistProfileSchema,
+    });
+  }
+
+  // --- Audio Sources & Engine Management ---
+
+  getSourcesStatus(signal?: AbortSignal): Promise<AudioEngineStatus> {
+    return this.request<AudioEngineStatus>('/api/sources/status', {
+      signal,
+      schema: AudioEngineStatusSchema,
+    });
+  }
+
+  checkYtDlpUpdate(signal?: AbortSignal): Promise<YtDlpCheckUpdateResponse> {
+    return this.request<YtDlpCheckUpdateResponse>('/api/sources/ytdlp/check', {
+      method: 'POST',
+      body: {},
+      signal,
+      schema: YtDlpCheckUpdateResponseSchema,
+    });
+  }
+
+  updateYtDlp(signal?: AbortSignal): Promise<YtDlpUpdateResponse> {
+    return this.request<YtDlpUpdateResponse>('/api/sources/ytdlp/update', {
+      method: 'POST',
+      body: {},
+      signal,
+      schema: YtDlpUpdateResponseSchema,
+    });
+  }
+
+  getSpotifyCredentialsStatus(signal?: AbortSignal): Promise<SpotifyCredentialsResponse> {
+    return this.request<SpotifyCredentialsResponse>('/api/sources/spotify', {
+      signal,
+      schema: SpotifyCredentialsResponseSchema,
+    });
+  }
+
+  saveSpotifyCredentials(
+    payload: SpotifyCredentialsRequest,
+  ): Promise<SpotifyCredentialsResponse> {
+    return this.request<SpotifyCredentialsResponse>('/api/sources/spotify', {
+      method: 'POST',
+      body: payload,
+      schema: SpotifyCredentialsResponseSchema,
+    });
+  }
+
+  clearSpotifyCredentials(): Promise<SpotifyCredentialsResponse> {
+    return this.request<SpotifyCredentialsResponse>('/api/sources/spotify', {
+      method: 'DELETE',
+      schema: SpotifyCredentialsResponseSchema,
     });
   }
 
