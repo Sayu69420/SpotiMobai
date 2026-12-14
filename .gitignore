@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-electron/
 dist-backend/
+dist-vendor/
 release/
 *.tsbuildinfo
 
@@ -16,11 +17,8 @@ release/
 # Runtime data, backups, caches, locks & secrets
 data/
 
-# Local Lavalink runtime downloads, bundled JRE, plugins & logs
-infra/lavalink/.bin/
-infra/lavalink/jre/
-infra/lavalink/plugins/
-infra/lavalink/logs/
+# Downloaded pinned runtime binaries (yt-dlp.exe)
+infra/bin/
 *.pid
 
 # Local audio library (keep .gitkeep)

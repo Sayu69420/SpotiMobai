@@ -5,6 +5,8 @@ import {
   createEmptyPlayerState,
   createEmptyQueueState,
   createFlatEqBands,
+  getEquivalentTrackIds,
+  isSameTrackId,
   sanitizeArtistName,
   sanitizeTrackTitle,
   type AudioFilterPreset,
@@ -18,7 +20,7 @@ import {
   type QueuePlayMode,
   type QueueState,
   type RemoteCommandPayload,
-  type SearchSource,
+  type SearchFilterSource,
   type SpeedFxPrefs,
   type Track,
 } from '@kaijin-re-zero/shared';
@@ -41,6 +43,7 @@ import {
 } from '@/lib/playerStateMachine';
 import { SessionPersistenceController } from '@/lib/sessionPersistence';
 import { socketClient } from '@/lib/socketClient';
+import { useConnectionStore } from './useConnectionStore';
 import { useLibraryStore } from './useLibraryStore';
 import { useUiStore } from './useUiStore';
 
@@ -81,6 +84,61 @@ let prebufferedTarget: {
   mode: 'upcoming' | 'loop-track' | 'loop-queue' | 'autoplay';
 } | null = null;
 const recentlyPrefetchedIds = new Map<string, number>();
+let nextQueuePrefetchAbort: AbortController | null = null;
+let lastPreResolvedQueueTrackId: string | null = null;
+let lastPreResolvedAt = 0;
+let lastDeviceFallbackToastAt = 0;
+
+function isTrackFavorited(identifier: string, favoriteIds: Record<string, true>): boolean {
+  for (const variant of getEquivalentTrackIds(identifier)) {
+    if (favoriteIds[variant]) return true;
+  }
+  return false;
+}
+
+function cancelPendingQueuePreResolve(): void {
+  if (nextQueuePrefetchAbort) {
+    nextQueuePrefetchAbort.abort();
+    nextQueuePrefetchAbort = null;
+  }
+}
+
+function preResolveNextQueuedTrack(
+  upcoming: Track[],
+  loop: LoopMode,
+  current: Track | null,
+  previous: Track[],
+): void {
+  let nextTrack: Track | null = upcoming[0] ?? null;
+  if (!nextTrack && loop === 'queue' && current) {
+    const loopOrder = [current, ...previous].slice(0, 50).reverse();
+    nextTrack = loopOrder[0] ?? null;
+  }
+  if (!nextTrack || nextTrack.source === 'local' || nextTrack.localPath) {
+    cancelPendingQueuePreResolve();
+    lastPreResolvedQueueTrackId = null;
+    return;
+  }
+
+  const targetId = nextTrack.identifier || nextTrack.uri || '';
+  const now = Date.now();
+  if (
+    targetId &&
+    lastPreResolvedQueueTrackId &&
+    isSameTrackId(lastPreResolvedQueueTrackId, targetId) &&
+    now - lastPreResolvedAt < 10 * 60 * 1000
+  ) {
+    return;
+  }
+
+  cancelPendingQueuePreResolve();
+  const controller = new AbortController();
+  nextQueuePrefetchAbort = controller;
+  lastPreResolvedQueueTrackId = targetId;
+  lastPreResolvedAt = now;
+
+  void apiClient.prefetchAudioStreams([nextTrack], controller.signal).catch(() => undefined);
+}
 
 function getTrackKey(track: Track): string {
   return track.queueItemId ?? `${track.identifier}:${track.uri ?? track.localPath ?? ''}`;
@@ -165,6 +223,8 @@ interface PlayerStoreState {
   syncTray: () => void;
 
   // Controls
+  playPlayback: () => Promise<void>;
+  pausePlayback: () => Promise<void>;
   togglePlayback: () => Promise<void>;
   stopPlayback: () => Promise<void>;
   skipTrack: (count?: number) => Promise<void>;
@@ -180,7 +240,7 @@ interface PlayerStoreState {
   toggleFilter: (preset: AudioFilterPreset | 'reset') => Promise<void>;
 
   // Queue operations
-  playQuery: (query: string, source?: SearchSource, mode?: QueuePlayMode) => Promise<boolean>;
+  playQuery: (query: string, source?: SearchFilterSource, mode?: QueuePlayMode) => Promise<boolean>;
   playTrack: (track: Track, mode?: QueuePlayMode) => Promise<boolean>;
   playTracks: (tracks: Track[], mode?: QueuePlayMode) => Promise<boolean>;
   playPlaylist: (
@@ -247,6 +307,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
   const commitState = (nextPlayer: PlayerState, nextQueue?: QueueState, syncForce = false) => {
     const prevTrackId = get().player.currentTrack?.identifier ?? null;
+    const nextTrackId = nextPlayer.currentTrack?.identifier ?? null;
+    const trackChanged =
+      prevTrackId !== nextTrackId && !isSameTrackId(prevTrackId, nextTrackId);
     const queue = nextQueue ?? get().queue;
     const nextWithVersion: PlayerState = {
       ...nextPlayer,
@@ -256,9 +319,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       player: nextWithVersion,
       queue,
       displayPositionMs: get().isScrubbing ? get().scrubPositionMs : nextWithVersion.positionMs,
-      ...(prevTrackId !== (nextWithVersion.currentTrack?.identifier ?? null)
-        ? { lyrics: null, lyricsTrackKey: null }
-        : {}),
+      ...(trackChanged ? { lyrics: null, lyricsTrackKey: null } : {}),
     });
 
     refreshPastelForTrack(nextWithVersion.currentTrack);
@@ -268,10 +329,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       sessionPersistence.notifyDiscrete(buildCurrentSessionSnapshot());
     }
 
-    if (
-      prevTrackId !== (nextWithVersion.currentTrack?.identifier ?? null) &&
-      useUiStore.getState().expandedNowPlayingOpen
-    ) {
+    if (trackChanged && useUiStore.getState().expandedNowPlayingOpen) {
       void get().fetchLyricsForCurrent(true);
     }
   };
@@ -401,7 +459,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     const trackKey = getTrackKey(withId);
     const loudnessDb = getTrackLoudnessDb(withId);
     const cur = get().player;
-    const isFav = Boolean(useLibraryStore.getState().favoriteIds[withId.identifier]);
+    const isFav = isTrackFavorited(withId.identifier, useLibraryStore.getState().favoriteIds);
 
     const nextQueue: QueueState = {
       current: withId,
@@ -425,10 +483,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     );
     sendListeningCommit(listeningTracker.startSession(withId, loadedMachine));
 
-    // Silently pre-resolve the next 2 tracks in the queue so Next/Skip starts in < 100ms
-    if (nextUpcoming.length > 0) {
-      void apiClient.prefetchAudioStreams(nextUpcoming.slice(0, 2)).catch(() => undefined);
-    }
+    // Silently pre-resolve the next queued track so Next/Skip starts in < 250ms,
+    // cancelling any stale in-flight pre-resolve cleanly.
+    preResolveNextQueuedTrack(nextUpcoming, cur.loop, withId, nextQueue.previous);
 
     // Non-blocking audio metadata lookup for LUFS loudness & codec badge
     fetchAndApplyAudioMeta(withId, sessionId, trackKey);
@@ -632,7 +689,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     if (!promotedTrack) return;
 
     const trackKey = getTrackKey(promotedTrack);
-    const isFav = Boolean(useLibraryStore.getState().favoriteIds[promotedTrack.identifier]);
+    const isFav = isTrackFavorited(promotedTrack.identifier, useLibraryStore.getState().favoriteIds);
 
     const nextQueue: QueueState = {
       current: promotedTrack,
@@ -657,9 +714,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       true,
     );
 
-    if (nextUpcoming.length > 0) {
-      void apiClient.prefetchAudioStreams(nextUpcoming.slice(0, 2)).catch(() => undefined);
-    }
+    preResolveNextQueuedTrack(nextUpcoming, player.loop, promotedTrack, nextQueue.previous);
 
     fetchAndApplyAudioMeta(promotedTrack, sessionId, trackKey);
   };
@@ -723,6 +778,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
     onDiagnosticEvent: (event) => {
       void apiClient.postClientDiagnostic(event);
+    },
+    onOutputDeviceFallback: (fallbackDeviceId, missingDeviceId) => {
+      const conn = useConnectionStore.getState();
+      if (conn.preferences.audioOutputDeviceId !== fallbackDeviceId) {
+        void conn.updatePreferences({ audioOutputDeviceId: fallbackDeviceId });
+      }
+      const now = Date.now();
+      if (missingDeviceId && now - lastDeviceFallbackToastAt > 2500) {
+        lastDeviceFallbackToastAt = now;
+        useUiStore
+          .getState()
+          .pushToast('info', 'Audio output disconnected — switched to System Default');
+      }
     },
   });
 
@@ -862,7 +930,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         const previous = saved.previous.map(withQueueItemId);
         const trackKey = getTrackKey(track);
         const loudnessDb = getTrackLoudnessDb(track);
-        const isFav = Boolean(useLibraryStore.getState().favoriteIds[track.identifier]);
+        const isFav = isTrackFavorited(track.identifier, useLibraryStore.getState().favoriteIds);
 
         // Restore audio DSP settings before loading track
         localAudioEngine.setVolume(saved.volume, true);
@@ -907,12 +975,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           loudnessDb,
           resolveRetryUrl: makeRetryUrlResolver(track),
         });
+        preResolveNextQueuedTrack(upcoming, saved.loop, track, nextQueue.previous);
       } catch {
         // Non-fatal if session endpoint unavailable
       }
     },
 
     flushOnClose: () => {
+      cancelPendingQueuePreResolve();
       sendListeningCommit(listeningTracker.flush(true), true);
       if (get().bridgeConnected) {
         sessionPersistence.flushOnClose(buildCurrentSessionSnapshot());
@@ -939,7 +1009,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     syncTray: () => {
-      const { player } = get();
+      const { player, bridgeConnected } = get();
       const isMini = useUiStore.getState().isMiniMode;
       const reZeroAny = window.reZero as unknown as {
         updateTrayState?: (payload: {
@@ -953,7 +1023,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         ? `${sanitizeTrackTitle(player.currentTrack.title, player.currentTrack.author)} — ${sanitizeArtistName(player.currentTrack.author)}`
         : null;
       reZeroAny?.updateTrayState?.({
-        connected: true,
+        connected: bridgeConnected,
         trackTitle: cleanTrack,
         playing: player.playing && !player.paused,
         isMini,
@@ -1036,25 +1106,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
+    playPlayback: async () => {
+      const { machine, player } = get();
+      if (!player.currentTrack) return;
+      if (machine.status === 'playing' && player.playing && !player.paused) return;
+      dispatchMachine({ type: 'RESUME', sessionId: localSessionId }, undefined, undefined, true);
+      try {
+        await localAudioEngine.resume();
+      } catch {
+        dispatchMachine({ type: 'PAUSE', sessionId: localSessionId }, undefined, undefined, true);
+      }
+    },
+
+    pausePlayback: async () => {
+      const { machine, player } = get();
+      if (!player.currentTrack) return;
+      if (machine.status === 'paused' || (!player.playing && player.paused)) return;
+      localAudioEngine.pause();
+      dispatchMachine({ type: 'PAUSE', sessionId: localSessionId }, undefined, undefined, true);
+    },
+
     togglePlayback: async () => {
       const { machine, player } = get();
       if (!player.currentTrack) return;
       if (machine.status === 'paused' || machine.status === 'error' || !player.playing) {
-        dispatchMachine({ type: 'RESUME', sessionId: localSessionId }, undefined, undefined, true);
-        try {
-          await localAudioEngine.resume();
-        } catch {
-          dispatchMachine({ type: 'PAUSE', sessionId: localSessionId }, undefined, undefined, true);
-        }
+        await get().playPlayback();
       } else {
-        localAudioEngine.pause();
-        dispatchMachine({ type: 'PAUSE', sessionId: localSessionId }, undefined, undefined, true);
+        await get().pausePlayback();
       }
     },
 
     stopPlayback: async () => {
       ++localSessionId;
       prebufferedTarget = null;
+      cancelPendingQueuePreResolve();
       localAudioEngine.stop();
       dispatchMachine(
         { type: 'STOP' },
@@ -1116,19 +1201,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     cycleLoop: async () => {
-      const current = get().player.loop;
+      const { player, queue } = get();
+      const current = player.loop;
       const nextMode: LoopMode =
         current === 'off' ? 'queue' : current === 'queue' ? 'track' : 'off';
-      commitState({ ...get().player, loop: nextMode }, undefined, true);
+      commitState({ ...player, loop: nextMode }, undefined, true);
+      preResolveNextQueuedTrack(queue.upcoming, nextMode, queue.current ?? player.currentTrack, queue.previous);
     },
 
     shuffleQueue: async () => {
-      const copy = [...get().queue.upcoming];
+      const { player, queue } = get();
+      const copy = [...queue.upcoming];
       for (let i = copy.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [copy[i], copy[j]] = [copy[j], copy[i]];
       }
-      commitState(get().player, { ...get().queue, upcoming: copy }, true);
+      commitState(player, { ...queue, upcoming: copy }, true);
+      preResolveNextQueuedTrack(copy, player.loop, queue.current ?? player.currentTrack, queue.previous);
       useUiStore.getState().pushToast('info', 'Queue shuffled');
     },
 
@@ -1266,7 +1355,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (prebufferedTarget && player.loop !== 'track') {
           handleNeedNextLocalTrack();
         }
-        void apiClient.prefetchAudioStreams([withId]).catch(() => undefined);
+        preResolveNextQueuedTrack(upcoming, player.loop, activeCurrent, queue.previous);
         useUiStore.getState().pushToast('info', `Playing next: "${cleanTitle}"`);
       } else {
         const wasEmpty = queue.upcoming.length === 0;
@@ -1286,9 +1375,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (wasEmpty && prebufferedTarget && player.loop !== 'track') {
           handleNeedNextLocalTrack();
         }
-        if (upcoming.length <= 2) {
-          void apiClient.prefetchAudioStreams([withId]).catch(() => undefined);
-        }
+        preResolveNextQueuedTrack(upcoming, player.loop, activeCurrent, queue.previous);
         useUiStore.getState().pushToast('info', `Added to queue: "${cleanTitle}"`);
       }
       return true;
@@ -1319,6 +1406,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (prebufferedTarget && player.loop !== 'track') {
           handleNeedNextLocalTrack();
         }
+        preResolveNextQueuedTrack(upcoming, player.loop, activeCurrent, queue.previous);
       } else {
         const wasEmpty = queue.upcoming.length === 0;
         const upcoming = [...queue.upcoming, ...items];
@@ -1336,6 +1424,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (wasEmpty && prebufferedTarget && player.loop !== 'track') {
           handleNeedNextLocalTrack();
         }
+        preResolveNextQueuedTrack(upcoming, player.loop, activeCurrent, queue.previous);
       }
       useUiStore
         .getState()
@@ -1403,29 +1492,35 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     moveQueueItem: async (fromIndex, toIndex) => {
       if (fromIndex === toIndex) return;
-      const copy = [...get().queue.upcoming];
+      const { player, queue } = get();
+      const copy = [...queue.upcoming];
       const [moved] = copy.splice(fromIndex, 1);
       if (moved) {
         copy.splice(toIndex, 0, moved);
-        commitState(get().player, { ...get().queue, upcoming: copy }, true);
+        commitState(player, { ...queue, upcoming: copy }, true);
+        preResolveNextQueuedTrack(copy, player.loop, queue.current ?? player.currentTrack, queue.previous);
       }
     },
 
     removeQueueItem: async (queueItemId) => {
-      const upcoming = get().queue.upcoming.filter((t) => t.queueItemId !== queueItemId);
+      const { player, queue } = get();
+      const upcoming = queue.upcoming.filter((t) => t.queueItemId !== queueItemId);
       commitState(
-        { ...get().player, queueLength: upcoming.length },
-        { ...get().queue, upcoming, totalDurationMs: sumDuration(upcoming) },
+        { ...player, queueLength: upcoming.length },
+        { ...queue, upcoming, totalDurationMs: sumDuration(upcoming) },
         true,
       );
+      preResolveNextQueuedTrack(upcoming, player.loop, queue.current ?? player.currentTrack, queue.previous);
     },
 
     clearQueue: async () => {
+      const { player, queue } = get();
       commitState(
-        { ...get().player, queueLength: 0 },
-        { ...get().queue, upcoming: [], totalDurationMs: 0 },
+        { ...player, queueLength: 0 },
+        { ...queue, upcoming: [], totalDurationMs: 0 },
         true,
       );
+      preResolveNextQueuedTrack([], player.loop, queue.current ?? player.currentTrack, queue.previous);
       useUiStore.getState().pushToast('info', 'Upcoming queue cleared');
     },
   };

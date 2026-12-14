@@ -1,10 +1,12 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import {
+  isSameTrackId,
   MAX_VOLUME,
   MIN_VOLUME,
   createEmptyPlayerState,
   createEmptyQueueState,
+  type AudioEngineStatus,
   type AudioFilterPreset,
   type BridgeSettings,
   type EqualizerBand,
@@ -19,8 +21,8 @@ import {
   type QueuePlayMode,
   type QueueState,
   type RemoteCommandPayload,
+  type SearchFilterSource,
   type SearchResult,
-  type SearchSource,
   type StateSnapshotPayload,
   type TimescaleState,
   type ToastPayload,
@@ -33,16 +35,11 @@ import type { FavoritesRepository } from '../db/repositories/favoritesRepo.js';
 import type { HistoryRepository } from '../db/repositories/historyRepo.js';
 import type { PlaylistsRepository } from '../db/repositories/playlistsRepo.js';
 import type { SettingsRepository } from '../db/repositories/settingsRepo.js';
-import { fastYoutubeSearch } from '../services/fastYoutubeService.js';
 import type { LocalMusicService } from '../services/localMusicService.js';
-import { badRequest, notFound, serviceUnavailable } from '../utils/errors.js';
+import { badRequest, notFound } from '../utils/errors.js';
 import { createLogger } from '../utils/logger.js';
+import type { AudioSourceService } from './audioSourceService.js';
 import type { KaijinFilterManager } from './filterManager.js';
-import type {
-  LavalinkRestClient,
-  LavalinkStats,
-  LavalinkStatusSnapshot,
-} from './lavalinkRestClient.js';
 
 const log = createLogger('audio:controller');
 
@@ -60,7 +57,7 @@ export interface PlayerControllerEvents {
 
 export interface PlayerControllerDeps {
   config: KaijinConfig;
-  lavalink: LavalinkRestClient;
+  audioSourceService: AudioSourceService;
   filterManager: KaijinFilterManager;
   historyRepo: HistoryRepository;
   favoritesRepo: FavoritesRepository;
@@ -71,15 +68,16 @@ export interface PlayerControllerDeps {
   cacheRepo?: CacheRepository;
 }
 
-function isHttpUrl(input: string): boolean {
-  return /^https?:\/\//i.test(input.trim());
+function isHttpOrSpotifyUrl(input: string): boolean {
+  const trimmed = input.trim();
+  return /^https?:\/\//i.test(trimmed) || /^spotify:(?:track|album|playlist|artist):/i.test(trimmed);
 }
 
 /**
- * Standalone desktop backend controller.
- * Handles multi-source search/resolution (Local Files, InnerTube, Lavalink v4 REST),
- * playlist import, settings persistence, library notifications, and local playback state
- * mirroring for Diagnostics and the optional LAN mobile remote.
+ * Standalone desktop audio controller.
+ * Handles multi-source search & playlist import (YouTube Music, YouTube, SoundCloud, Spotify, Local PC),
+ * settings persistence, library notifications, and local playback state mirroring for Diagnostics
+ * and the optional LAN mobile remote.
  */
 export class PlayerController extends EventEmitter<PlayerControllerEvents> {
   private playerState: PlayerState = createEmptyPlayerState();
@@ -95,7 +93,7 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     this.playerState.volume = this.getDefaultVolume();
     this.playerState.filters = this.deps.filterManager.getFiltersState();
 
-    this.deps.lavalink.on('statusChange', () => {
+    this.deps.audioSourceService.on('statusChange', () => {
       this.emit('settingsUpdate', this.getSettings());
     });
   }
@@ -104,24 +102,13 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     this.lanRemoteToggleHandler = handler;
   }
 
-  isLavalinkConnected(): boolean {
-    return this.deps.lavalink.isConnected();
+  getAudioEngineStatus(): AudioEngineStatus {
+    return this.deps.audioSourceService.getStatus();
   }
 
-  getLavalinkStatus(): LavalinkStatusSnapshot {
-    return this.deps.lavalink.getStatus();
-  }
-
-  getLavalinkStats(): LavalinkStats | null {
-    return this.deps.lavalink.getStats();
-  }
-
-  getLavalinkPingMs(): number {
-    return this.deps.lavalink.getPingMs();
-  }
-
-  getLavalinkVersion(): string | null {
-    return this.deps.lavalink.getVersionString();
+  isAudioEngineReady(): boolean {
+    const status = this.deps.audioSourceService.getStatus();
+    return status.state === 'ready' || status.state === 'fallback';
   }
 
   getStateVersion(): number {
@@ -172,9 +159,8 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
       bridgePort: this.deps.config.bridgePort,
       musicDir: this.deps.localMusicService.getMusicDir(),
       defaultVolume: this.getDefaultVolume(),
-      lavalinkConnected: this.isLavalinkConnected(),
-      lavalinkPort: this.deps.config.lavalinkPort,
-      lavalinkMode: this.deps.config.lavalinkMode,
+      audioEngineReady: this.isAudioEngineReady(),
+      spotifyConfigured: this.deps.audioSourceService.spotifyProvider.isOAuthConfigured(),
       loudnessNormalization: this.isLoudnessNormalizationEnabled(),
       loudnessMode: this.getLoudnessMode(),
       smoothVolumeRamp: this.isSmoothVolumeRampEnabled(),
@@ -230,6 +216,14 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
       }
     }
 
+    if (patch.spotifyClientId !== undefined || patch.spotifyClientSecret !== undefined) {
+      this.deps.audioSourceService.updateSpotifyCredentials({
+        clientId: patch.spotifyClientId,
+        clientSecret: patch.spotifyClientSecret,
+      });
+      this.memSearchCache.clear();
+    }
+
     const updated = this.getSettings();
     this.emit('settingsUpdate', updated);
     if (localRescanned) {
@@ -251,7 +245,7 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
   getPlayerState(): PlayerState {
     return {
       ...this.playerState,
-      pingMs: this.getLavalinkPingMs(),
+      pingMs: 0,
       loudnessNormalization: this.isLoudnessNormalizationEnabled(),
       filters: this.deps.filterManager.getFiltersState(),
     };
@@ -372,7 +366,7 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
 
   async playQuery(opts: {
     query: string;
-    source?: SearchSource;
+    source?: SearchFilterSource;
     mode?: QueuePlayMode;
   }): Promise<{
     player: PlayerState;
@@ -423,7 +417,10 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
 
     const tryAdd = (t: Track) => {
       if (matches.length >= clamped) return;
-      if (!t.identifier || seen.has(t.identifier)) return;
+      if (!t.identifier) return;
+      for (const existing of seen) {
+        if (isSameTrackId(existing, t.identifier)) return;
+      }
       if (t.title.toLowerCase().includes(q) || t.author.toLowerCase().includes(q)) {
         seen.add(t.identifier);
         matches.push(t);
@@ -445,10 +442,15 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     return matches;
   }
 
-  async search(query: string, source?: SearchSource, limit = 15): Promise<SearchResult> {
+  async search(
+    query: string,
+    source?: SearchFilterSource,
+    limit = 15,
+    signal?: AbortSignal,
+  ): Promise<SearchResult> {
     const trimmed = query.trim();
     if (!trimmed) {
-      return { source: source ?? 'youtube', loadType: 'empty', tracks: [] };
+      return { source: source ?? 'all', loadType: 'empty', tracks: [] };
     }
 
     const clampedLimit = Math.max(1, Math.min(50, limit));
@@ -463,11 +465,12 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
       };
     }
 
-    const effectiveSource: SearchSource = source ?? (isHttpUrl(trimmed) ? 'url' : 'youtube');
+    const isUrl = isHttpOrSpotifyUrl(trimmed);
+    const effectiveSource: SearchFilterSource = source ?? (isUrl ? 'url' : 'all');
     const normalizedQuery = trimmed.toLowerCase().replace(/\s+/g, ' ');
-    const cacheKey = `${effectiveSource}::${normalizedQuery}`;
+    const cacheKey = `v2::${effectiveSource}::${normalizedQuery}`;
 
-    if (!isHttpUrl(trimmed)) {
+    if (!isUrl) {
       const memHit = this.getMemCachedSearch(cacheKey);
       if (memHit) {
         return { ...memHit, tracks: memHit.tracks.slice(0, clampedLimit) };
@@ -489,67 +492,28 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     }
 
     const executeSearch = async (): Promise<SearchResult> => {
-      // 1. Fast direct YouTube search (~500ms) for youtube/ytmusic text queries
-      if (!isHttpUrl(trimmed) && (effectiveSource === 'youtube' || effectiveSource === 'ytmusic')) {
-        try {
-          const fastTracks = await fastYoutubeSearch(
-            trimmed,
-            Math.max(clampedLimit, 15),
-            effectiveSource,
-          );
-          if (fastTracks.length > 0) {
-            const fastResult: SearchResult = {
-              source: effectiveSource,
-              loadType: 'search',
-              playlistName: null,
-              tracks: fastTracks,
-            };
-            this.setMemCachedSearch(cacheKey, fastResult);
-            this.deps.cacheRepo?.set('search', cacheKey, fastResult, FAST_SEARCH_MEM_TTL_MS);
-            return fastResult;
-          }
-        } catch (err) {
-          log.debug(`Fast YouTube search fallback to Lavalink for "${trimmed}":`, err);
-        }
+      const res = await this.deps.audioSourceService.search(
+        trimmed,
+        effectiveSource,
+        Math.max(clampedLimit, 15),
+        signal,
+      );
+
+      const shouldCache =
+        !isUrl &&
+        res.tracks.length > 0 &&
+        !res.needsSpotifyAuth &&
+        (!res.providerErrors || Object.keys(res.providerErrors).length === 0);
+
+      if (shouldCache) {
+        this.setMemCachedSearch(cacheKey, res);
+        this.deps.cacheRepo?.set('search', cacheKey, res, FAST_SEARCH_MEM_TTL_MS);
       }
 
-      // 2. Local Lavalink v4 REST /v4/loadtracks
-      if (!this.deps.lavalink.isConnected()) {
-        await this.deps.lavalink.checkHealth();
-      }
-      if (!this.deps.lavalink.isConnected()) {
-        throw serviceUnavailable(
-          'Local Lavalink audio server is not connected yet.',
-          'LAVALINK_UNAVAILABLE',
-        );
-      }
-
-      let res = await this.deps.lavalink.search(trimmed, effectiveSource);
-      if (
-        !isHttpUrl(trimmed) &&
-        effectiveSource === 'ytmusic' &&
-        (res.loadType === 'error' || res.tracks.length === 0)
-      ) {
-        res = await this.deps.lavalink.search(trimmed, 'youtube');
-      }
-
-      const tracks = res.tracks.slice(0, Math.max(clampedLimit, 15));
-      const searchResult: SearchResult = {
-        source: effectiveSource,
-        loadType: res.loadType,
-        playlistName: res.playlistName,
-        tracks,
-      };
-
-      if (!isHttpUrl(trimmed) && tracks.length > 0) {
-        this.setMemCachedSearch(cacheKey, searchResult);
-        this.deps.cacheRepo?.set('search', cacheKey, searchResult, FAST_SEARCH_MEM_TTL_MS);
-      }
-
-      return searchResult;
+      return res;
     };
 
-    if (!isHttpUrl(trimmed)) {
+    if (!isUrl) {
       const promise = executeSearch();
       this.inFlightSearches.set(cacheKey, promise);
       try {
@@ -566,21 +530,11 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
 
   async importPlaylist(url: string, customName?: string): Promise<Playlist> {
     const trimmedUrl = url.trim();
-    if (!isHttpUrl(trimmedUrl)) {
+    if (!isHttpOrSpotifyUrl(trimmedUrl)) {
       throw badRequest('Provide a valid playlist URL to import', 'INVALID_PLAYLIST_URL');
     }
 
-    if (!this.deps.lavalink.isConnected()) {
-      await this.deps.lavalink.checkHealth();
-    }
-    if (!this.deps.lavalink.isConnected()) {
-      throw serviceUnavailable(
-        'Local Lavalink audio server is not connected yet.',
-        'LAVALINK_UNAVAILABLE',
-      );
-    }
-
-    const loaded = await this.deps.lavalink.loadTracks(trimmedUrl);
+    const loaded = await this.deps.audioSourceService.resolveUrl(trimmedUrl);
     if (loaded.tracks.length === 0) {
       throw notFound('No tracks found at that playlist URL', 'PLAYLIST_EMPTY');
     }
@@ -607,12 +561,16 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     });
     const populated = this.deps.playlistsRepo.addTracks(created.id, loaded.tracks);
     this.notifyLibraryUpdated('playlists');
+    log.info(`Imported playlist "${finalName}" (${loaded.tracks.length} tracks)`);
     return populated ?? created;
   }
 
   toggleFavoriteTrack(track: Track): { isFavorited: boolean; item?: FavoriteEntry } {
     const result = this.deps.favoritesRepo.toggle(track);
-    if (this.playerState.currentTrack?.identifier === track.identifier) {
+    if (
+      this.playerState.currentTrack &&
+      isSameTrackId(this.playerState.currentTrack.identifier, track.identifier)
+    ) {
       this.playerState.isFavorited = result.isFavorited;
       this.bumpStateVersion();
       this.emit('playerUpdate', this.getPlayerState());

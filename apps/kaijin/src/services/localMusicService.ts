@@ -4,7 +4,8 @@ import path from 'node:path';
 import { parseFile, selectCover } from 'music-metadata';
 import {
   LOCAL_AUDIO_EXTS,
-  type LavalinkMode,
+  parseCanonicalTrackId,
+  toCanonicalTrackId,
   type LocalAudioFile,
   type LocalAudioFormat,
   type Track,
@@ -30,7 +31,6 @@ export interface CachedArtwork {
 interface IndexedLocalFile {
   file: LocalAudioFile;
   absPath: string;
-  dockerPath: string;
   normalizedAbs: string;
 }
 
@@ -63,15 +63,13 @@ function parseFilenameFallback(filename: string): { title: string; artist: strin
 
 export class LocalMusicService {
   private musicDir: string;
-  private readonly lavalinkMode: LavalinkMode;
   private filesById = new Map<string, IndexedLocalFile>();
   private filesByPath = new Map<string, IndexedLocalFile>();
   private artworkCache = new Map<string, CachedArtwork>();
   private scanningPromise: Promise<LocalAudioFile[]> | null = null;
 
-  constructor(musicDir: string, lavalinkMode: LavalinkMode) {
+  constructor(musicDir: string) {
     this.musicDir = path.resolve(musicDir);
-    this.lavalinkMode = lavalinkMode;
   }
 
   getMusicDir(): string {
@@ -188,18 +186,15 @@ export class LocalMusicService {
           replayGainDb,
         };
 
-        const dockerPath = `/music/${relativePath}`;
         const normalizedAbs = path.normalize(absPath).toLowerCase();
         const indexed: IndexedLocalFile = {
           file,
           absPath,
-          dockerPath,
           normalizedAbs,
         };
 
         nextById.set(id, indexed);
         nextByPath.set(relativePath.toLowerCase(), indexed);
-        nextByPath.set(dockerPath.toLowerCase(), indexed);
         nextByPath.set(normalizedAbs, indexed);
       } catch (err) {
         log.warn(`Skipping unreadable local audio file ${absPath}:`, err);
@@ -267,60 +262,70 @@ export class LocalMusicService {
   }
 
   /**
-   * Resolves the playback path Lavalink expects based on LAVALINK_MODE.
-   * - docker: /music/<posix-relative-path>
-   * - local: absolute OS path
+   * Resolves the absolute OS file path for a local audio file ID (`local:<id>` or raw id/path).
    */
-  resolveLavalinkIdentifier(fileIdOrPath: string): string | null {
+  resolveLocalPath(fileIdOrPath: string): string | null {
     const trimmed = fileIdOrPath.trim();
     if (!trimmed) return null;
 
-    const byId = this.filesById.get(trimmed);
+    const parsed = parseCanonicalTrackId(trimmed);
+    const lookupKey = parsed.prefix === 'local' ? parsed.rawId : trimmed;
+
+    const byId = this.filesById.get(lookupKey);
     if (byId) {
-      return this.lavalinkMode === 'docker' ? byId.dockerPath : byId.absPath;
+      return byId.absPath;
     }
 
     const byPath =
-      this.filesByPath.get(trimmed.toLowerCase()) ??
-      this.filesByPath.get(path.normalize(trimmed).toLowerCase());
+      this.filesByPath.get(lookupKey.toLowerCase()) ??
+      this.filesByPath.get(path.normalize(lookupKey).toLowerCase());
     if (byPath) {
-      return this.lavalinkMode === 'docker' ? byPath.dockerPath : byPath.absPath;
+      return byPath.absPath;
     }
 
-    // Also match exact filename case-insensitively
     for (const entry of this.filesById.values()) {
-      if (entry.file.filename.toLowerCase() === trimmed.toLowerCase()) {
-        return this.lavalinkMode === 'docker' ? entry.dockerPath : entry.absPath;
+      if (entry.file.filename.toLowerCase() === lookupKey.toLowerCase()) {
+        return entry.absPath;
       }
     }
 
     return null;
   }
 
-  findByLavalinkIdentifier(identifier: string): LocalAudioFile | null {
+  /**
+   * Finds an indexed local audio file by canonical ID (`local:<id>`), raw file ID,
+   * relative path, or absolute OS path.
+   */
+  findByIdentifier(identifier: string): LocalAudioFile | null {
     const trimmed = identifier.trim();
     if (!trimmed) return null;
+
+    const parsed = parseCanonicalTrackId(trimmed);
+    const lookupKey = parsed.prefix === 'local' ? parsed.rawId : trimmed;
+
     const hit =
-      this.filesById.get(trimmed) ??
-      this.filesByPath.get(trimmed.toLowerCase()) ??
-      this.filesByPath.get(path.normalize(trimmed).toLowerCase());
+      this.filesById.get(lookupKey) ??
+      this.filesByPath.get(lookupKey.toLowerCase()) ??
+      this.filesByPath.get(path.normalize(lookupKey).toLowerCase());
     return hit?.file ?? null;
   }
 
   toTrack(file: LocalAudioFile): Track {
-    const playbackPath = this.resolveLavalinkIdentifier(file.id) ?? file.relativePath;
+    const absPath = this.resolveLocalPath(file.id) ?? file.relativePath;
     return {
       encoded: '',
-      identifier: playbackPath,
+      identifier: toCanonicalTrackId('local', file.id),
       title: file.title,
       author: file.artist,
       durationMs: file.durationMs,
       isStream: false,
       isSeekable: true,
-      uri: playbackPath,
+      uri: absPath,
       artworkUrl: file.artworkUrl,
       source: 'local',
       isrc: null,
+      album: file.album ?? null,
+      artistBrowseId: null,
       localPath: file.relativePath,
       requester: null,
       loudnessDb: file.loudnessDb ?? null,

@@ -1,4 +1,15 @@
-import type { DesktopPreferences, HotkeysConfig, ThemeMode } from '@kaijin-re-zero/shared';
+import type {
+  AudioEngineStatus,
+  DesktopPreferences,
+  HotkeysConfig,
+  SearchFilterSource,
+  SearchResult,
+  SearchSource,
+  ThemeMode,
+  Track,
+  YtDlpCheckUpdateResponse,
+  YtDlpUpdateResponse,
+} from '@kaijin-re-zero/shared';
 
 export type TrayAction = 'toggle' | 'next' | 'previous';
 
@@ -9,32 +20,58 @@ export interface TrayStatePayload {
   isMini?: boolean;
 }
 
-export type BackendStartupStage =
-  | 'starting-lavalink'
-  | 'connecting'
-  | 'verifying'
-  | 'connected'
-  | 'retrying'
+export type EngineStartupStage =
+  | 'initializing-engine'
+  | 'loading-library'
+  | 'restoring-session'
+  | 'ready'
+  | 'offline'
   | 'failed';
 
-export type BackendErrorCode =
-  | 'JRE_MISSING'
-  | 'JAR_MISSING'
-  | 'PORT_IN_USE'
-  | 'TIMEOUT'
-  | 'SPAWN_ERROR'
+export type EngineStartupErrorCode =
+  | 'DB_ERROR'
+  | 'PORT_BIND_ERROR'
+  | 'OFFLINE'
+  | 'YTDLP_MISSING'
+  | 'ENGINE_INIT_ERROR'
   | null;
 
-export interface BackendStartupStatus {
-  stage: BackendStartupStage;
+export interface EngineStartupChecks {
+  dbReady: boolean;
+  innertubeReady: boolean;
+  ytDlpReady: boolean;
+  proxyReady: boolean;
+}
+
+export interface EngineStartupStatus {
+  stage: EngineStartupStage;
   message: string;
-  attempt?: number;
-  maxAttempts?: number;
+  progress: number;
   reason?: string | null;
-  code?: BackendErrorCode;
-  lavalinkPort?: number;
-  lavalinkVersion?: string | null;
-  sourceManagersCount?: number;
+  code?: EngineStartupErrorCode;
+  bridgeUrl?: string;
+  proxyPort?: number | null;
+  startupMs?: number;
+  checks?: EngineStartupChecks;
+  audioEngine?: AudioEngineStatus | null;
+}
+
+export type BackendStartupStage = EngineStartupStage;
+export type BackendErrorCode = EngineStartupErrorCode;
+export type BackendStartupStatus = EngineStartupStatus;
+
+export interface AudioSourceRuntimeUrl {
+  bridgeUrl: string;
+  bridgeToken: string;
+  host: string;
+  port: number | null;
+}
+
+export interface AudioSourceUrlResolution {
+  source: SearchSource;
+  loadType: 'track' | 'playlist' | 'empty';
+  playlistName: string | null;
+  tracks: Track[];
 }
 
 export interface MiniPlayerTrackSnapshot {
@@ -115,14 +152,27 @@ export interface ReZeroElectronApi {
     clear: () => Promise<boolean>;
   };
   backend: {
-    getStatus: () => Promise<BackendStartupStatus>;
-    onStatusChange: (cb: (status: BackendStartupStatus) => void) => () => void;
-    restart: () => Promise<BackendStartupStatus>;
-    getLogs?: () => Promise<string[]>;
+    getStatus: () => Promise<EngineStartupStatus>;
+    onStatusChange: (cb: (status: EngineStartupStatus) => void) => () => void;
+    restart: () => Promise<EngineStartupStatus>;
+    getLogs: () => Promise<string[]>;
   };
-  splash?: {
+  audioSource: {
+    getStatus: () => Promise<AudioEngineStatus>;
+    search: (
+      query: string,
+      source?: SearchFilterSource,
+      limit?: number,
+    ) => Promise<SearchResult>;
+    resolveUrl: (url: string) => Promise<AudioSourceUrlResolution>;
+    checkYtDlpUpdate: () => Promise<YtDlpCheckUpdateResponse>;
+    updateYtDlp: () => Promise<YtDlpUpdateResponse>;
+    getRuntimeUrl: () => Promise<AudioSourceRuntimeUrl>;
+  };
+  splash: {
     setExpanded: (expanded: boolean) => Promise<void>;
     abort: () => Promise<void>;
+    openOffline: () => Promise<void>;
   };
   miniPlayer?: {
     pushState: (state: MiniPlayerStateSnapshot) => void;

@@ -47,6 +47,13 @@ export interface LocalAudioCallbacks {
   onNeedNextTrack?: () => void;
   onCrossfadePromoted?: (trackKey: string) => void;
   onDiagnosticEvent?: (event: ClientDiagnosticEvent) => void;
+  onOutputDeviceFallback?: (fallbackDeviceId: string, missingDeviceId?: string) => void;
+}
+
+export interface ResolvedOutputDevice {
+  deviceId: string;
+  fellBack: boolean;
+  missingDeviceId?: string;
 }
 
 export interface LocalAudioDiagnostics {
@@ -84,6 +91,53 @@ const PREBUFFER_TRIGGER_MS = 15_000;
 const GAPLESS_HANDOFF_MS = 80;
 const CROSSFADE_CURVE_SAMPLES = 64;
 const RETRY_DELAYS_MS = [350, 900] as const;
+const CONTEXT_RECOVERY_COOLDOWN_MS = 500;
+
+/**
+ * Validates a configured `audiooutput` device ID against `navigator.mediaDevices.enumerateDevices()`.
+ * Falls back cleanly to `'default'` when the requested non-default device is no longer present.
+ */
+export async function resolveAvailableOutputDevice(
+  requestedDeviceId: string,
+  mediaDevices?: Pick<MediaDevices, 'enumerateDevices'> | null,
+): Promise<ResolvedOutputDevice> {
+  const normalized = (requestedDeviceId || 'default').trim() || 'default';
+  if (normalized === 'default') {
+    return { deviceId: 'default', fellBack: false };
+  }
+
+  const devicesApi =
+    mediaDevices !== undefined
+      ? mediaDevices
+      : typeof navigator !== 'undefined'
+        ? navigator.mediaDevices
+        : undefined;
+
+  if (!devicesApi || typeof devicesApi.enumerateDevices !== 'function') {
+    return { deviceId: normalized, fellBack: false };
+  }
+
+  try {
+    const devices = await devicesApi.enumerateDevices();
+    const audioOutputs = devices.filter((d) => d.kind === 'audiooutput');
+    // When browser redacts all device IDs (e.g., restricted permission context),
+    // skip pre-validation and let setSinkId attempt binding directly.
+    if (audioOutputs.length > 0 && audioOutputs.every((d) => !d.deviceId)) {
+      return { deviceId: normalized, fellBack: false };
+    }
+    const found = audioOutputs.some((d) => d.deviceId === normalized);
+    if (!found) {
+      return {
+        deviceId: 'default',
+        fellBack: true,
+        missingDeviceId: normalized,
+      };
+    }
+    return { deviceId: normalized, fellBack: false };
+  } catch {
+    return { deviceId: normalized, fellBack: false };
+  }
+}
 
 function readBufferedRanges(el: HTMLAudioElement | null): Array<[number, number]> {
   if (!el || !el.buffered) return [];
@@ -153,10 +207,27 @@ export class LocalAudioEngine {
   private loudnessEnabled = false;
   private loudnessMode: LoudnessMode = 'normal';
   private outputDeviceId = 'default';
+  private outputDeviceSeq = 0;
+
+  private lifecycleGeneration = 0;
+  private recoveryInFlight: Promise<void> | null = null;
+  private pendingDeviceChangeRecovery = false;
+  private lastContextStateRecoveryAt = 0;
+  private monitoredCtx: AudioContext | null = null;
+  private monitoredMediaDevices: MediaDevices | null = null;
+  private deviceRecoveryAbort: AbortController | null = null;
 
   private pauseTimer: number | null = null;
   private crossfadeCleanupTimer: number | null = null;
   private recoveryTimer: number | null = null;
+
+  private readonly boundContextStateChange = () => {
+    this.handleContextStateChange();
+  };
+
+  private readonly boundMediaDeviceChange = () => {
+    this.handleMediaDeviceChange();
+  };
 
   setCallbacks(callbacks: LocalAudioCallbacks): void {
     this.callbacks = callbacks;
@@ -318,9 +389,48 @@ export class LocalAudioEngine {
     standby.loudnessDb = typeof loudnessDb === 'number' && Number.isFinite(loudnessDb) ? loudnessDb : null;
   }
 
+  getOutputDeviceId(): string {
+    return this.outputDeviceId;
+  }
+
   async setOutputDevice(deviceId: string): Promise<boolean> {
     const requested = (deviceId || 'default').trim() || 'default';
-    this.outputDeviceId = requested;
+    // Only register navigator.mediaDevices devicechange eagerly for explicit non-default sinks
+    // (or once ensureGraph() initializes audio) so idle startup never spawns Chromium VideoCapture/Audio services.
+    if (requested !== 'default' || this.ctx !== null) {
+      this.attachMediaDeviceListener();
+    }
+    return this.applyOutputDevice(requested, { validate: true });
+  }
+
+  private async applyOutputDevice(
+    deviceId: string,
+    options: { validate: boolean; fallbackFromDeviceId?: string },
+  ): Promise<boolean> {
+    const seq = ++this.outputDeviceSeq;
+    const requested = (deviceId || 'default').trim() || 'default';
+    let resolved = requested;
+    let fallbackFrom = options.fallbackFromDeviceId;
+
+    if (options.validate && requested !== 'default') {
+      const check = await resolveAvailableOutputDevice(requested);
+      if (seq !== this.outputDeviceSeq) {
+        return false;
+      }
+      if (check.fellBack) {
+        resolved = check.deviceId;
+        fallbackFrom = check.missingDeviceId ?? requested;
+        this.emitDiagnostic({
+          stage: 'sink',
+          level: 'warn',
+          message: `Saved audio output device "${fallbackFrom}" is unavailable. Falling back to default.`,
+          playbackSessionId: this.activeSessionId,
+          sampleRate: this.ctx?.sampleRate ?? null,
+        });
+      }
+    }
+
+    this.outputDeviceId = resolved;
 
     const applyToTargets = async (targetId: string): Promise<boolean> => {
       const sinkId = targetId === 'default' ? '' : targetId;
@@ -348,14 +458,25 @@ export class LocalAudioEngine {
     };
 
     try {
-      await applyToTargets(requested);
+      await applyToTargets(resolved);
+      if (seq !== this.outputDeviceSeq) {
+        return false;
+      }
+      if (fallbackFrom) {
+        this.notifyOutputDeviceFallback('default', fallbackFrom);
+        return false;
+      }
       return true;
     } catch (err) {
+      if (seq !== this.outputDeviceSeq) {
+        return false;
+      }
+      const missing = fallbackFrom ?? (resolved !== 'default' ? resolved : undefined);
       this.outputDeviceId = 'default';
       this.emitDiagnostic({
         stage: 'sink',
         level: 'warn',
-        message: `Failed to set audio output device "${requested}": ${err instanceof Error ? err.message : String(err)}. Falling back to default.`,
+        message: `Failed to set audio output device "${resolved}": ${err instanceof Error ? err.message : String(err)}. Falling back to default.`,
         playbackSessionId: this.activeSessionId,
         sampleRate: this.ctx?.sampleRate ?? null,
       });
@@ -364,7 +485,214 @@ export class LocalAudioEngine {
       } catch {
         // Ignore secondary fallback errors
       }
+      if (missing) {
+        this.notifyOutputDeviceFallback('default', missing);
+      }
       return false;
+    }
+  }
+
+  private notifyOutputDeviceFallback(fallbackDeviceId: string, missingDeviceId?: string): void {
+    try {
+      this.callbacks.onOutputDeviceFallback?.(fallbackDeviceId, missingDeviceId);
+    } catch {
+      // Never let UI fallback handlers disrupt audio recovery
+    }
+  }
+
+  private isActivelyPlaying(): boolean {
+    if (!this.decks || this.activeSessionId === 0 || this.pauseTimer !== null) {
+      return false;
+    }
+    const active = this.decks[this.activeDeckId];
+    return !active.el.paused && !active.el.ended;
+  }
+
+  private isContextSuspendedOrInterrupted(ctx: AudioContext | null): boolean {
+    if (!ctx) return false;
+    const state = ctx.state as string;
+    return state === 'suspended' || state === 'interrupted';
+  }
+
+  private attachMediaDeviceListener(): void {
+    if (!this.deviceRecoveryAbort || this.deviceRecoveryAbort.signal.aborted) {
+      this.deviceRecoveryAbort = new AbortController();
+    }
+    if (this.monitoredMediaDevices) return;
+    if (typeof navigator === 'undefined') return;
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices || typeof mediaDevices.addEventListener !== 'function') return;
+    mediaDevices.addEventListener('devicechange', this.boundMediaDeviceChange);
+    this.monitoredMediaDevices = mediaDevices;
+  }
+
+  private attachContextStateListener(ctx: AudioContext): void {
+    if (!this.deviceRecoveryAbort || this.deviceRecoveryAbort.signal.aborted) {
+      this.deviceRecoveryAbort = new AbortController();
+    }
+    if (this.monitoredCtx === ctx) return;
+    if (this.monitoredCtx && typeof this.monitoredCtx.removeEventListener === 'function') {
+      try {
+        this.monitoredCtx.removeEventListener('statechange', this.boundContextStateChange);
+      } catch {
+        // Ignore detach errors on previous context
+      }
+    }
+    if (typeof ctx.addEventListener === 'function') {
+      ctx.addEventListener('statechange', this.boundContextStateChange);
+      this.monitoredCtx = ctx;
+    }
+  }
+
+  private detachDeviceRecoveryListeners(): void {
+    if (this.deviceRecoveryAbort) {
+      this.deviceRecoveryAbort.abort();
+      this.deviceRecoveryAbort = null;
+    }
+    if (this.monitoredCtx) {
+      try {
+        if (typeof this.monitoredCtx.removeEventListener === 'function') {
+          this.monitoredCtx.removeEventListener('statechange', this.boundContextStateChange);
+        }
+      } catch {
+        // Ignore teardown errors
+      }
+      this.monitoredCtx = null;
+    }
+    if (this.monitoredMediaDevices) {
+      try {
+        if (typeof this.monitoredMediaDevices.removeEventListener === 'function') {
+          this.monitoredMediaDevices.removeEventListener(
+            'devicechange',
+            this.boundMediaDeviceChange,
+          );
+        }
+      } catch {
+        // Ignore teardown errors
+      }
+      this.monitoredMediaDevices = null;
+    }
+  }
+
+  private handleContextStateChange(): void {
+    if (!this.ctx) return;
+    if (!this.isContextSuspendedOrInterrupted(this.ctx)) return;
+    if (!this.isActivelyPlaying()) return;
+    this.scheduleAudioOutputRecovery('context-statechange');
+  }
+
+  private handleMediaDeviceChange(): void {
+    this.scheduleAudioOutputRecovery('devicechange');
+  }
+
+  private scheduleAudioOutputRecovery(reason: 'devicechange' | 'context-statechange'): void {
+    if (reason === 'context-statechange') {
+      if (!this.isActivelyPlaying() || !this.isContextSuspendedOrInterrupted(this.ctx)) {
+        return;
+      }
+      if (this.recoveryInFlight) return;
+      const now = Date.now();
+      if (now - this.lastContextStateRecoveryAt < CONTEXT_RECOVERY_COOLDOWN_MS) {
+        return;
+      }
+      this.lastContextStateRecoveryAt = now;
+    } else if (this.recoveryInFlight) {
+      this.pendingDeviceChangeRecovery = true;
+      return;
+    }
+
+    const gen = this.lifecycleGeneration;
+    const signal = this.deviceRecoveryAbort?.signal ?? null;
+    const run = this.performAudioOutputRecovery(reason, gen, signal).finally(() => {
+      if (this.recoveryInFlight === run) {
+        this.recoveryInFlight = null;
+      }
+      if (
+        this.pendingDeviceChangeRecovery &&
+        gen === this.lifecycleGeneration &&
+        !signal?.aborted
+      ) {
+        this.pendingDeviceChangeRecovery = false;
+        this.scheduleAudioOutputRecovery('devicechange');
+      }
+    });
+    this.recoveryInFlight = run;
+  }
+
+  private async performAudioOutputRecovery(
+    reason: 'devicechange' | 'context-statechange',
+    lifecycleGen: number,
+    signal: AbortSignal | null,
+  ): Promise<void> {
+    if (lifecycleGen !== this.lifecycleGeneration || signal?.aborted) return;
+
+    const deviceSeqAtStart = this.outputDeviceSeq;
+    const currentDeviceId = this.outputDeviceId;
+    const resolved = await resolveAvailableOutputDevice(currentDeviceId);
+
+    if (
+      lifecycleGen !== this.lifecycleGeneration ||
+      signal?.aborted ||
+      deviceSeqAtStart !== this.outputDeviceSeq
+    ) {
+      return;
+    }
+
+    const hasAudioTargets = this.ctx !== null || this.decks !== null;
+    const shouldReapplySink =
+      resolved.fellBack ||
+      (reason === 'devicechange' && hasAudioTargets) ||
+      this.isActivelyPlaying();
+
+    if (resolved.fellBack && resolved.missingDeviceId) {
+      this.emitDiagnostic({
+        stage: 'sink',
+        level: 'warn',
+        message: `Audio output device "${resolved.missingDeviceId}" disconnected (${reason}). Falling back to default.`,
+        playbackSessionId: this.activeSessionId,
+        sampleRate: this.ctx?.sampleRate ?? null,
+      });
+    } else if (reason === 'devicechange' && hasAudioTargets) {
+      this.emitDiagnostic({
+        stage: 'sink',
+        level: 'info',
+        message: `Audio device change detected; rebinding output sink "${resolved.deviceId}".`,
+        playbackSessionId: this.activeSessionId,
+        sampleRate: this.ctx?.sampleRate ?? null,
+      });
+    }
+
+    if (shouldReapplySink) {
+      await this.applyOutputDevice(resolved.deviceId, {
+        validate: false,
+        fallbackFromDeviceId: resolved.fellBack ? resolved.missingDeviceId : undefined,
+      });
+    }
+
+    if (lifecycleGen !== this.lifecycleGeneration || signal?.aborted) return;
+
+    if (this.ctx && this.isActivelyPlaying() && this.isContextSuspendedOrInterrupted(this.ctx)) {
+      const prevState = this.ctx.state as string;
+      try {
+        await this.ctx.resume();
+        if (lifecycleGen !== this.lifecycleGeneration || signal?.aborted) return;
+        this.emitDiagnostic({
+          stage: 'audio-context',
+          level: 'info',
+          message: `Recovered AudioContext from "${prevState}" to "${this.ctx.state}" after ${reason}.`,
+          playbackSessionId: this.activeSessionId,
+          sampleRate: this.ctx.sampleRate,
+        });
+      } catch (err) {
+        if (lifecycleGen !== this.lifecycleGeneration || signal?.aborted) return;
+        this.emitDiagnostic({
+          stage: 'audio-context',
+          level: 'warn',
+          message: `Failed to resume AudioContext after ${reason}: ${err instanceof Error ? err.message : String(err)}`,
+          playbackSessionId: this.activeSessionId,
+          sampleRate: this.ctx?.sampleRate ?? null,
+        });
+      }
     }
   }
 
@@ -561,6 +889,8 @@ export class LocalAudioEngine {
       };
     }
 
+    this.attachMediaDeviceListener();
+
     if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtx =
         window.AudioContext ||
@@ -659,6 +989,7 @@ export class LocalAudioEngine {
         analyser.connect(ctx.destination);
 
         this.ctx = ctx;
+        this.attachContextStateListener(ctx);
         this.mixBus = mixBus;
         this.eqPreAmpGain = eqPreAmpGain;
         this.eqFilters = filters;
@@ -1074,7 +1405,7 @@ export class LocalAudioEngine {
     this.cancelCrossfade();
 
     this.ensureGraph();
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.isContextSuspendedOrInterrupted(this.ctx)) {
       await this.ctx.resume().catch(() => undefined);
     }
     if (sessionId !== this.activeSessionId) return;
@@ -1236,7 +1567,12 @@ export class LocalAudioEngine {
    * Releases all timers, DOM listeners, AudioNodes, and closes AudioContext cleanly.
    */
   destroy(): void {
+    ++this.lifecycleGeneration;
+    ++this.outputDeviceSeq;
+    this.pendingDeviceChangeRecovery = false;
+    this.recoveryInFlight = null;
     this.stop();
+    this.detachDeviceRecoveryListeners();
     if (this.decks) {
       for (const deck of [this.decks.A, this.decks.B]) {
         deck.listenerAbort.abort();
@@ -1308,7 +1644,7 @@ export class LocalAudioEngine {
     const capturedSessionId = this.activeSessionId;
     this.clearTimer('pauseTimer');
 
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.isContextSuspendedOrInterrupted(this.ctx)) {
       await this.ctx.resume().catch(() => undefined);
     }
     if (capturedSessionId !== this.activeSessionId) return;

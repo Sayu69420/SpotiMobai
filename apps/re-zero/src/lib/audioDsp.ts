@@ -66,7 +66,7 @@ export function buildEqualPowerCurves(samples = 64): EqualPowerCurves {
 }
 
 /**
- * Maps Lavalink-style EQ band gain ([-0.25, +1.0]) to decibels ([-6 dB, +12 dB]).
+ * Maps normalized EQ band gain ([-0.25, +1.0]) to decibels ([-6 dB, +12 dB]).
  */
 export function bandGainToDb(gain: number): number {
   if (!Number.isFinite(gain) || gain === 0) return 0;

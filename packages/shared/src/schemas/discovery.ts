@@ -51,7 +51,9 @@ export type ArtistRelease = z.infer<typeof ArtistReleaseSchema>;
 export const ArtistProfileSchema = z.object({
   artistName: z.string(),
   sanitizedName: z.string(),
+  browseId: z.string().nullable().optional(),
   imageUrl: z.string().nullable(),
+  bannerUrl: z.string().nullable().optional(),
   subscriberText: z.string().nullable(),
   totalUserPlays: z.number().int().nonnegative(),
   availableSorts: z.array(ArtistSortKeySchema),

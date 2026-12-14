@@ -1,24 +1,32 @@
 import {
   ArtistProfileSchema,
+  getEquivalentTrackIds,
+  isSameTrackId,
   sanitizeArtistName,
   sanitizeTrackTitle,
   type ArtistProfile,
   type ArtistSortKey,
   type ArtistTrackItem,
 } from '@kaijin-re-zero/shared';
+import type { AudioSourceService } from '../audio/audioSourceService.js';
+import type { ArtistRemoteData } from '../audio/types.js';
 import type { DbClient } from '../db/client.js';
-import type { LocalMusicService } from './localMusicService.js';
 import {
   fetchYoutubeArtistData,
   type YoutubeArtistData,
 } from './fastYoutubeService.js';
+import type { LocalMusicService } from './localMusicService.js';
 
 const ARTIST_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export const ARTIST_RANKING_FORMULA =
   'popularity = 0.70 * normalizedLog10(views + 1) + 0.30 * normalized(userPlays) [fallback: 0.60 * normalized(userPlays) + 0.40 * relevance]';
 
-export type FetchArtistDataFn = (artistName: string, limit?: number) => Promise<YoutubeArtistData>;
+export type FetchArtistDataFn = (
+  artistName: string,
+  limit?: number,
+  browseId?: string | null,
+) => Promise<YoutubeArtistData | ArtistRemoteData>;
 
 /**
  * Computes popularity scores and strictly available sort keys from real metadata + user play counts.
@@ -83,9 +91,16 @@ export class ArtistProfileService {
   constructor(
     private readonly dbClient: DbClient,
     private readonly localMusicService: LocalMusicService,
-    fetchRemote?: FetchArtistDataFn,
+    fetchRemoteOrSource?: FetchArtistDataFn | AudioSourceService,
   ) {
-    this.fetchRemote = fetchRemote ?? fetchYoutubeArtistData;
+    if (typeof fetchRemoteOrSource === 'function') {
+      this.fetchRemote = fetchRemoteOrSource;
+    } else if (fetchRemoteOrSource) {
+      this.fetchRemote = (name, limit, browseId) =>
+        fetchRemoteOrSource.getArtist(name, browseId, limit ?? 25);
+    } else {
+      this.fetchRemote = (name, limit) => fetchYoutubeArtistData(name, limit);
+    }
   }
 
   private getUserPlayCountsByTrack(): Map<string, number> {
@@ -99,9 +114,19 @@ export class ArtistProfileService {
       .all();
     const map = new Map<string, number>();
     for (const r of rows) {
-      map.set(r.track_identifier, r.plays);
+      for (const variant of getEquivalentTrackIds(r.track_identifier)) {
+        map.set(variant, (map.get(variant) ?? 0) + r.plays);
+      }
     }
     return map;
+  }
+
+  private lookupUserPlays(map: Map<string, number>, trackIdentifier: string): number {
+    for (const variant of getEquivalentTrackIds(trackIdentifier)) {
+      const hit = map.get(variant);
+      if (hit !== undefined) return hit;
+    }
+    return 0;
   }
 
   private readCache(artistKey: string): ArtistProfile | null {
@@ -138,7 +163,11 @@ export class ArtistProfileService {
     }
   }
 
-  async getArtistProfile(rawArtistName: string, forceRefresh = false): Promise<ArtistProfile> {
+  async getArtistProfile(
+    rawArtistName: string,
+    forceRefresh = false,
+    browseId?: string | null,
+  ): Promise<ArtistProfile> {
     const sanitizedName = sanitizeArtistName(rawArtistName);
     const artistKey = sanitizedName.toLowerCase();
     const userPlayCounts = this.getUserPlayCountsByTrack();
@@ -151,7 +180,7 @@ export class ArtistProfileService {
           cached.tracks.map((item) => ({
             track: item.track,
             viewCount: item.viewCount,
-            userPlays: userPlayCounts.get(item.track.identifier) ?? 0,
+            userPlays: this.lookupUserPlays(userPlayCounts, item.track.identifier),
             publishedLabel: item.publishedLabel,
             publishedDaysAgo: item.publishedDaysAgo,
           })),
@@ -165,7 +194,7 @@ export class ArtistProfileService {
       }
     }
 
-    const remote = await this.fetchRemote(sanitizedName, 25);
+    const remote = await this.fetchRemote(sanitizedName, 25, browseId);
 
     // Merge matching local audio files for this artist
     const localTracks = this.localMusicService
@@ -173,7 +202,8 @@ export class ArtistProfileService {
       .map((f) => this.localMusicService.toTrack(f))
       .filter((t) => sanitizeArtistName(t.author).toLowerCase() === artistKey);
 
-    const seenIds = new Set<string>();
+    const seenIds: string[] = [];
+    const hasSeen = (id: string) => seenIds.some((existing) => isSameTrackId(existing, id));
     const combined: Array<{
       track: ArtistTrackItem['track'];
       viewCount: number | null;
@@ -183,19 +213,19 @@ export class ArtistProfileService {
     }> = [];
 
     for (const item of remote.tracks) {
-      if (seenIds.has(item.track.identifier)) continue;
-      seenIds.add(item.track.identifier);
+      if (hasSeen(item.track.identifier)) continue;
+      seenIds.push(item.track.identifier);
       combined.push({
         track: item.track,
         viewCount: item.viewCount,
-        userPlays: userPlayCounts.get(item.track.identifier) ?? 0,
+        userPlays: this.lookupUserPlays(userPlayCounts, item.track.identifier),
         publishedLabel: item.publishedLabel,
         publishedDaysAgo: item.publishedDaysAgo,
       });
     }
 
     for (const local of localTracks) {
-      if (seenIds.has(local.identifier)) continue;
+      if (hasSeen(local.identifier)) continue;
       const cleanLocalTitle = sanitizeTrackTitle(local.title, local.author).toLowerCase();
       if (
         combined.some(
@@ -204,21 +234,24 @@ export class ArtistProfileService {
       ) {
         continue;
       }
-      seenIds.add(local.identifier);
+      seenIds.push(local.identifier);
       combined.push({
         track: local,
         viewCount: null,
-        userPlays: userPlayCounts.get(local.identifier) ?? 0,
+        userPlays: this.lookupUserPlays(userPlayCounts, local.identifier),
         publishedLabel: null,
         publishedDaysAgo: null,
       });
     }
 
     const ranked = rankArtistTracks(combined);
+    const remoteRich = remote as Partial<ArtistRemoteData>;
     const profile: ArtistProfile = {
       artistName: rawArtistName.trim() || sanitizedName,
       sanitizedName,
+      browseId: remoteRich.browseId ?? browseId ?? null,
       imageUrl: remote.imageUrl ?? ranked.tracks[0]?.track.artworkUrl ?? null,
+      bannerUrl: remoteRich.bannerUrl ?? null,
       subscriberText: remote.subscriberText,
       totalUserPlays: ranked.totalUserPlays,
       availableSorts: ranked.availableSorts,

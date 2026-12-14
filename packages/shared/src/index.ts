@@ -10,3 +10,4 @@ export * from './schemas/remote.js';
 export * from './schemas/api.js';
 export * from './utils/sanitizeMetadata.js';
 export * from './utils/stripEmojis.js';
+export * from './utils/canonicalTrackId.js';

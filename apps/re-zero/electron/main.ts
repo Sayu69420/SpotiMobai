@@ -2,8 +2,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, session, shell } from 'electron';
-import type { DesktopPreferences, HotkeysConfig, ThemeMode } from '@kaijin-re-zero/shared';
-import { BackendManager, type BackendStartupStatus } from './backendManager';
+import type {
+  AudioEngineStatus,
+  DesktopPreferences,
+  HotkeysConfig,
+  SearchFilterSource,
+  SearchResult,
+  ThemeMode,
+  YtDlpCheckUpdateResponse,
+  YtDlpUpdateResponse,
+} from '@kaijin-re-zero/shared';
+import {
+  EngineHost,
+  type AudioSourceRuntimeUrl,
+  type AudioSourceUrlResolution,
+  type EngineStartupStatus,
+} from './engineHost';
 import { HotkeyManager, type HotkeyAction } from './hotkeys';
 import {
   closeMiniWindowSilently,
@@ -43,15 +57,15 @@ const ARTWORK_CACHE_MAX_BYTES = 80 * 1024 * 1024; // 80 MB
 let artworkPruneInFlight = false;
 
 function getMediaCacheDir(): string {
-  return path.join(app.getPath('userData'), 'media-cache');
+  return appPaths.mediaCacheDir;
 }
 
 function getArtworkCacheDir(): string {
-  return path.join(getMediaCacheDir(), 'artwork');
+  return appPaths.artworkCacheDir;
 }
 
 function getBackgroundsDir(): string {
-  return path.join(app.getPath('userData'), 'backgrounds');
+  return appPaths.backgroundsDir;
 }
 
 function detectImageMagic(buf: Buffer): { mime: string; ext: string } | null {
@@ -151,6 +165,8 @@ async function pruneArtworkCache(cacheDir: string): Promise<void> {
 
 const NORMAL_MIN_WIDTH = 1000;
 const NORMAL_MIN_HEIGHT = 660;
+const SPLASH_MIN_DISPLAY_MS = 450;
+const QUIT_SHUTDOWN_TIMEOUT_MS = 2500;
 const isStressMode = process.env.SPOTIBAI_STRESS_MODE === '1';
 
 let mainWindow: BrowserWindow | null = null;
@@ -158,14 +174,19 @@ let splashWindow: BrowserWindow | null = null;
 let miniWindow: BrowserWindow | null = null;
 let prefsStore: PreferencesStore | null = null;
 let trayController: TrayController | null = null;
-let backendManager: BackendManager | null = null;
+let engineHost: EngineHost | null = null;
 let hotkeyManager: HotkeyManager | null = null;
 let isQuitting = false;
+let quitShutdownStarted = false;
+let quitShutdownCompleted = false;
 
 let mainWindowReadyToShow = false;
-let backendReadyGatePassed = isStressMode;
+let engineReadyGatePassed = isStressMode;
+let allowOfflineReveal = false;
 let startupRevealed = isStressMode;
 let suppressAutoReveal = false;
+let splashShownAt: number | null = null;
+let splashFloorTimer: ReturnType<typeof setTimeout> | null = null;
 let revealFadeTimer: ReturnType<typeof setInterval> | null = null;
 
 let isMiniMode = false;
@@ -223,10 +244,20 @@ function clearRevealFadeTimer(): void {
   }
 }
 
+function clearSplashFloorTimer(): void {
+  if (splashFloorTimer) {
+    clearTimeout(splashFloorTimer);
+    splashFloorTimer = null;
+  }
+}
+
 function ensureSplashWindow(): BrowserWindow {
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.show();
     splashWindow.focus();
+    if (splashShownAt === null) {
+      splashShownAt = Date.now();
+    }
     return splashWindow;
   }
 
@@ -234,11 +265,16 @@ function ensureSplashWindow(): BrowserWindow {
     iconPath: resolveAppIconPath(),
     theme: prefsStore?.get().theme,
     shouldShowOnReady: () => !startupRevealed && !isQuitting,
+    onShown: () => {
+      if (splashShownAt === null) {
+        splashShownAt = Date.now();
+      }
+    },
     onUserAbort: () => {
       if (!isQuitting) {
         isQuitting = true;
         clearRevealFadeTimer();
-        shutdownBackendOnQuit();
+        clearSplashFloorTimer();
         app.quit();
       }
     },
@@ -250,8 +286,8 @@ function ensureSplashWindow(): BrowserWindow {
   });
 
   win.webContents.on('did-finish-load', () => {
-    if (!win.isDestroyed() && backendManager) {
-      win.webContents.send('backend:status', backendManager.getStatus());
+    if (!win.isDestroyed() && engineHost) {
+      win.webContents.send('backend:status', engineHost.getStatus());
     }
   });
 
@@ -332,25 +368,41 @@ function revealMainWindowAfterStartup(): void {
   }, 18);
 }
 
-function tryCompleteStartupGate(): void {
+function tryCompleteStartupGate(bypassFloor = false): void {
   if (startupRevealed || isQuitting) return;
-  if (!mainWindowReadyToShow || !backendReadyGatePassed) return;
+  const canRevealEngine = engineReadyGatePassed || allowOfflineReveal;
+  if (!mainWindowReadyToShow || !canRevealEngine) return;
 
-  if (suppressAutoReveal) {
+  if (suppressAutoReveal && !allowOfflineReveal) {
     startupRevealed = true;
+    clearSplashFloorTimer();
     closeSplashWindowSilently(splashWindow);
     splashWindow = null;
     return;
   }
 
+  if (!bypassFloor && !allowOfflineReveal && !isStressMode && splashShownAt !== null) {
+    const remaining = SPLASH_MIN_DISPLAY_MS - (Date.now() - splashShownAt);
+    if (remaining > 0) {
+      if (!splashFloorTimer) {
+        splashFloorTimer = setTimeout(() => {
+          splashFloorTimer = null;
+          tryCompleteStartupGate(true);
+        }, remaining);
+      }
+      return;
+    }
+  }
+
+  clearSplashFloorTimer();
   revealMainWindowAfterStartup();
 }
 
 function showMainWindow(): void {
   if (!startupRevealed && !isStressMode) {
     suppressAutoReveal = false;
-    if (mainWindowReadyToShow && backendReadyGatePassed) {
-      revealMainWindowAfterStartup();
+    if (mainWindowReadyToShow && (engineReadyGatePassed || allowOfflineReveal)) {
+      tryCompleteStartupGate(true);
     } else {
       ensureSplashWindow();
     }
@@ -490,15 +542,6 @@ function toggleMiniModeFromSystem(): void {
   setMiniMode(!isMiniMode);
 }
 
-function shutdownBackendOnQuit(): void {
-  const keepRunning = prefsStore?.get().keepBackendRunning ?? false;
-  if (keepRunning) {
-    backendManager?.detach();
-  } else {
-    backendManager?.stop();
-  }
-}
-
 function createMainWindow(forceShow = false): BrowserWindow {
   const prefs = prefsStore!.get();
   syncNativeTheme(prefs.theme);
@@ -628,6 +671,7 @@ function createMainWindow(forceShow = false): BrowserWindow {
 
   win.on('closed', () => {
     clearRevealFadeTimer();
+    clearSplashFloorTimer();
     closeMiniWindowSilently(miniWindow);
     miniWindow = null;
     closeSplashWindowSilently(splashWindow);
@@ -679,8 +723,8 @@ function registerIpcHandlers(): void {
       mainWindow.hide();
     } else {
       isQuitting = true;
-      shutdownBackendOnQuit();
       mainWindow.close();
+      app.quit();
     }
   });
 
@@ -709,7 +753,16 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('preferences:get', () => {
-    return prefsStore!.get();
+    const prefs = prefsStore!.get();
+    const runtime = engineHost?.getRuntimeUrl();
+    if (runtime?.port && runtime.bridgeUrl && runtime.bridgeUrl !== prefs.bridgeUrl) {
+      return {
+        ...prefs,
+        bridgeUrl: runtime.bridgeUrl,
+        bridgeToken: runtime.bridgeToken || prefs.bridgeToken,
+      };
+    }
+    return prefs;
   });
 
   ipcMain.handle('preferences:set', (_event, patch: Partial<DesktopPreferences>) => {
@@ -723,25 +776,128 @@ function registerIpcHandlers(): void {
     return next;
   });
 
-  ipcMain.handle('backend:get-status', (): BackendStartupStatus => {
+  ipcMain.handle('backend:get-status', (): EngineStartupStatus => {
     return (
-      backendManager?.getStatus() ?? {
-        stage: 'starting-lavalink',
-        message: 'Initializing local audio engine…',
+      engineHost?.getStatus() ?? {
+        stage: 'initializing-engine',
+        message: 'Initializing audio engine…',
+        progress: 0.15,
       }
     );
   });
 
-  ipcMain.handle('backend:restart', async (): Promise<BackendStartupStatus> => {
-    if (!backendManager) {
-      return { stage: 'failed', message: 'Backend manager unavailable.', code: 'SPAWN_ERROR' };
+  ipcMain.handle('backend:restart', async (): Promise<EngineStartupStatus> => {
+    if (!engineHost) {
+      return {
+        stage: 'failed',
+        message: 'Audio engine host unavailable.',
+        progress: 0,
+        code: 'ENGINE_INIT_ERROR',
+      };
     }
     const p = prefsStore!.get();
-    return backendManager.restart(p.bridgeUrl, p.bridgeToken);
+    const result = await engineHost.restart(p.bridgeUrl, p.bridgeToken);
+    if (result.stage === 'ready') {
+      engineReadyGatePassed = true;
+      tryCompleteStartupGate();
+    }
+    return result;
   });
 
   ipcMain.handle('backend:get-logs', (): string[] => {
-    return backendManager?.getRecentLogs(100) ?? [];
+    return engineHost?.getRecentLogs(120) ?? [];
+  });
+
+  ipcMain.handle('audio-source:get-status', (): AudioEngineStatus => {
+    if (engineHost) {
+      return engineHost.getAudioSourceStatus();
+    }
+    return {
+      state: 'initializing',
+      primaryEngine: 'youtubei',
+      innertubeReady: false,
+      ytDlpReady: false,
+      ytDlpVersion: null,
+      ytDlpSource: 'missing',
+      ytDlpPath: null,
+      soundcloudReady: false,
+      spotifyMode: 'public',
+      proxyPort: null,
+      activeYtDlpProcesses: 0,
+    };
+  });
+
+  ipcMain.handle(
+    'audio-source:search',
+    async (
+      _event,
+      query: string,
+      source: SearchFilterSource = 'all',
+      limit = 15,
+    ): Promise<SearchResult> => {
+      if (!engineHost) {
+        return {
+          source: source ?? 'all',
+          loadType: 'error',
+          tracks: [],
+          providerErrors: { engine: 'Audio engine unavailable.' },
+        };
+      }
+      return engineHost.search(query, source, limit);
+    },
+  );
+
+  ipcMain.handle(
+    'audio-source:resolve-url',
+    async (_event, url: string): Promise<AudioSourceUrlResolution> => {
+      if (!engineHost) {
+        return { source: 'url', loadType: 'empty', playlistName: null, tracks: [] };
+      }
+      return engineHost.resolveUrl(url);
+    },
+  );
+
+  ipcMain.handle(
+    'audio-source:check-ytdlp-update',
+    async (): Promise<YtDlpCheckUpdateResponse> => {
+      if (!engineHost) {
+        return {
+          currentVersion: null,
+          latestVersion: null,
+          updateAvailable: false,
+          source: 'missing',
+          releaseUrl: null,
+        };
+      }
+      return engineHost.checkYtDlpUpdate();
+    },
+  );
+
+  ipcMain.handle('audio-source:update-ytdlp', async (): Promise<YtDlpUpdateResponse> => {
+    if (!engineHost) {
+      return {
+        updated: false,
+        previousVersion: null,
+        version: null,
+        path: null,
+        source: 'missing',
+        message: 'Audio engine unavailable.',
+      };
+    }
+    return engineHost.updateYtDlp();
+  });
+
+  ipcMain.handle('audio-source:get-runtime-url', (): AudioSourceRuntimeUrl => {
+    if (engineHost) {
+      return engineHost.getRuntimeUrl();
+    }
+    const prefs = prefsStore!.get();
+    return {
+      bridgeUrl: prefs.bridgeUrl,
+      bridgeToken: prefs.bridgeToken,
+      host: '127.0.0.1',
+      port: null,
+    };
   });
 
   ipcMain.handle('splash:set-expanded', (_event, expanded: boolean) => {
@@ -751,10 +907,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle('splash:abort', () => {
     isQuitting = true;
     clearRevealFadeTimer();
+    clearSplashFloorTimer();
     closeSplashWindowSilently(splashWindow);
     splashWindow = null;
-    shutdownBackendOnQuit();
     app.quit();
+  });
+
+  ipcMain.handle('splash:open-offline', () => {
+    allowOfflineReveal = true;
+    suppressAutoReveal = false;
+    clearSplashFloorTimer();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow(true);
+    }
+    tryCompleteStartupGate(true);
   });
 
   ipcMain.on('mini-player:state-update', (_event, state: MiniPlayerStateSnapshot) => {
@@ -1007,8 +1173,14 @@ function registerIpcHandlers(): void {
       };
 
       const prefs = prefsStore!.get();
-      if (prefs.bridgeToken && normalizedUrl.startsWith(prefs.bridgeUrl)) {
-        headers['X-Kaijin-Token'] = prefs.bridgeToken;
+      const runtime = engineHost?.getRuntimeUrl();
+      const activeBridgeUrl = runtime?.bridgeUrl || prefs.bridgeUrl;
+      const activeBridgeToken = runtime?.bridgeToken || prefs.bridgeToken;
+      if (
+        activeBridgeToken &&
+        (normalizedUrl.startsWith(activeBridgeUrl) || normalizedUrl.startsWith(prefs.bridgeUrl))
+      ) {
+        headers['X-Kaijin-Token'] = activeBridgeToken;
       }
 
       const response = await fetch(normalizedUrl, {
@@ -1065,9 +1237,10 @@ if (!gotSingleInstanceLock) {
     showMainWindow();
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     isQuitting = true;
     clearRevealFadeTimer();
+    clearSplashFloorTimer();
     closeMiniWindowSilently(miniWindow);
     miniWindow = null;
     closeSplashWindowSilently(splashWindow);
@@ -1076,11 +1249,26 @@ if (!gotSingleInstanceLock) {
       mainWindow.webContents.send('app:before-quit');
     }
     trayController?.destroy();
-    shutdownBackendOnQuit();
+
+    if (!quitShutdownCompleted) {
+      event.preventDefault();
+      if (!quitShutdownStarted) {
+        quitShutdownStarted = true;
+        const stopPromise = engineHost ? engineHost.stop() : Promise.resolve();
+        void Promise.race([
+          stopPromise.catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, QUIT_SHUTDOWN_TIMEOUT_MS)),
+        ]).finally(() => {
+          quitShutdownCompleted = true;
+          app.quit();
+        });
+      }
+    }
   });
 
   app.on('will-quit', () => {
     hotkeyManager?.unregisterAll();
+    engineHost?.forceKillSync();
   });
 
   app.on('window-all-closed', () => {
@@ -1124,22 +1312,26 @@ if (!gotSingleInstanceLock) {
       },
     );
 
-    prefsStore = new PreferencesStore();
+    prefsStore = new PreferencesStore(appPaths.prefsPath);
     const initialPrefs = prefsStore.get();
     syncNativeTheme(initialPrefs.theme);
     suppressAutoReveal = Boolean(initialPrefs.startMinimized) && !isStressMode;
 
-    backendManager = new BackendManager((status: BackendStartupStatus) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('backend:status', status);
-      }
-      if (splashWindow && !splashWindow.isDestroyed()) {
-        splashWindow.webContents.send('backend:status', status);
-      }
-      if (status.stage === 'connected') {
-        backendReadyGatePassed = true;
-        tryCompleteStartupGate();
-      }
+    engineHost = new EngineHost({
+      appPaths,
+      musicDir: app.getPath('music'),
+      onStatusChange: (status: EngineStartupStatus) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('backend:status', status);
+        }
+        if (splashWindow && !splashWindow.isDestroyed()) {
+          splashWindow.webContents.send('backend:status', status);
+        }
+        if (status.stage === 'ready') {
+          engineReadyGatePassed = true;
+          tryCompleteStartupGate();
+        }
+      },
     });
 
     hotkeyManager = new HotkeyManager((action: HotkeyAction) => {
@@ -1167,27 +1359,23 @@ if (!gotSingleInstanceLock) {
       onQuit: () => {
         isQuitting = true;
         clearRevealFadeTimer();
+        clearSplashFloorTimer();
         closeMiniWindowSilently(miniWindow);
         miniWindow = null;
         closeSplashWindowSilently(splashWindow);
         splashWindow = null;
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('app:before-quit');
-        }
-        trayController?.destroy();
-        shutdownBackendOnQuit();
         app.quit();
       },
     });
     trayController.init();
 
-    // Cold launch: open compact frameless splash window first (unless startMinimized or stress mode)
+    // Cold launch: open compact 300x350 frameless splash window first (unless startMinimized or stress mode)
     if (!suppressAutoReveal && !isStressMode) {
       ensureSplashWindow();
     }
 
-    // Create mainWindow hidden in background; it stays strictly hidden until BOTH ready-to-show AND strict Lavalink gate pass
+    // Create mainWindow hidden in background; it stays strictly hidden until BOTH ready-to-show AND real engine readiness pass (450ms anti-flicker floor)
     createMainWindow(isStressMode);
-    void backendManager.ensureStarted(initialPrefs.bridgeUrl, initialPrefs.bridgeToken);
+    void engineHost.ensureStarted(initialPrefs.bridgeUrl, initialPrefs.bridgeToken);
   });
 }

@@ -9,9 +9,11 @@ export interface AppPaths {
   mediaCacheDir: string;
   artworkCacheDir: string;
   dbPath: string;
-  lavalinkSecretPath: string;
   logPath: string;
-  pidDir: string;
+  binDir: string;
+  userYtDlpPath: string;
+  innertubeCacheDir: string;
+  soundcloudCachePath: string;
 }
 
 export interface ResolveAppPathsOptions {
@@ -31,6 +33,8 @@ export function resolveAppPaths(options: ResolveAppPathsOptions): AppPaths {
     : path.resolve(options.defaultUserDataDir);
 
   const mediaCacheDir = path.join(dataDir, 'media-cache');
+  const binDir = path.join(dataDir, 'bin');
+  const cacheDir = path.join(dataDir, 'cache');
 
   return {
     isPortable,
@@ -41,8 +45,10 @@ export function resolveAppPaths(options: ResolveAppPathsOptions): AppPaths {
     mediaCacheDir,
     artworkCacheDir: path.join(mediaCacheDir, 'artwork'),
     dbPath: path.join(dataDir, 'kaijin.db'),
-    lavalinkSecretPath: path.join(dataDir, 'lavalink-secret.json'),
     logPath: path.join(dataDir, 'spotibai-backend.log'),
-    pidDir: dataDir,
+    binDir,
+    userYtDlpPath: path.join(binDir, 'yt-dlp.exe'),
+    innertubeCacheDir: path.join(cacheDir, 'innertube'),
+    soundcloudCachePath: path.join(cacheDir, 'soundcloud-client.json'),
   };
 }

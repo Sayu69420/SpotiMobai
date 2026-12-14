@@ -95,7 +95,7 @@ export const EQ_PRESET_LEGACY_ALIASES: Readonly<Record<string, BuiltinEqPresetNa
 
 /**
  * Helper converting intuitive decibel targets ([-6 dB, +12 dB]) into the normalized
- * Lavalink/Web Audio EQ scale (positive gain * 12 = +dB, negative gain * 24 = -dB).
+ * Web Audio EQ scale (positive gain * 12 = +dB, negative gain * 24 = -dB).
  */
 function dbToNormalizedGain(db: number): number {
   const clampedDb = Math.max(-6, Math.min(12, db));

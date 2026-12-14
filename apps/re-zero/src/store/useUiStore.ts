@@ -6,13 +6,16 @@ import type {
   ToastLevel,
   Track,
 } from '@kaijin-re-zero/shared';
+import { apiClient } from '../lib/apiClient';
+import type { SettingsSectionId } from '../lib/settingsSearch';
+import type { EngineStartupStatus } from '../types/electron';
 
 export type NavRoute =
   | { view: 'home' }
   | { view: 'search'; initialQuery?: string }
   | { view: 'library'; tab?: 'liked' | 'cached' | 'playlist'; playlistId?: string | null }
-  | { view: 'artist'; artistName: string }
-  | { view: 'settings' };
+  | { view: 'artist'; artistName: string; artistBrowseId?: string | null }
+  | { view: 'settings'; section?: SettingsSectionId };
 
 export interface TrackContextMenuState {
   track: Track;
@@ -23,23 +26,7 @@ export interface TrackContextMenuState {
 
 export type ActivePopover = 'engine' | 'eq' | 'volume' | null;
 
-export interface BackendBootStatus {
-  stage:
-    | 'starting-lavalink'
-    | 'connecting'
-    | 'verifying'
-    | 'connected'
-    | 'retrying'
-    | 'failed';
-  message: string;
-  attempt?: number;
-  maxAttempts?: number;
-  reason?: string | null;
-  code?: 'JRE_MISSING' | 'JAR_MISSING' | 'PORT_IN_USE' | 'TIMEOUT' | 'SPAWN_ERROR' | null;
-  lavalinkPort?: number;
-  lavalinkVersion?: string | null;
-  sourceManagersCount?: number;
-}
+export type BackendBootStatus = EngineStartupStatus;
 
 export interface ToastItem {
   id: string;
@@ -83,7 +70,13 @@ function routesEqual(a: NavRoute, b: NavRoute): boolean {
     return (a.initialQuery ?? '') === (b.initialQuery ?? '');
   }
   if (a.view === 'artist' && b.view === 'artist') {
-    return a.artistName.trim().toLowerCase() === b.artistName.trim().toLowerCase();
+    return (
+      a.artistName.trim().toLowerCase() === b.artistName.trim().toLowerCase() &&
+      (a.artistBrowseId ?? null) === (b.artistBrowseId ?? null)
+    );
+  }
+  if (a.view === 'settings' && b.view === 'settings') {
+    return (a.section ?? null) === (b.section ?? null);
   }
   return true;
 }
@@ -262,6 +255,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   canGoForward: () => get().historyIndex < get().history.length - 1,
 
   pushRoute: (route) => {
+    if (route.view === 'artist' && route.artistBrowseId) {
+      apiClient.rememberArtistBrowseId(route.artistName, route.artistBrowseId);
+    }
     const { history, historyIndex } = get();
     const current = history[historyIndex];
     if (current && routesEqual(current, route)) {

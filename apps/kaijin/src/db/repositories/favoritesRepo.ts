@@ -1,5 +1,7 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
+  getEquivalentTrackIds,
+  parseCanonicalTrackId,
   SearchSourceSchema,
   type FavoriteEntry,
   type SearchSource,
@@ -40,11 +42,14 @@ export class FavoritesRepository {
   }
 
   isFavorited(trackIdentifier: string): boolean {
-    const row = this.client.db
-      .select({ id: favorites.trackIdentifier })
-      .from(favorites)
-      .where(eq(favorites.trackIdentifier, trackIdentifier))
-      .get();
+    const variants = getEquivalentTrackIds(trackIdentifier);
+    if (variants.length === 0) return false;
+    const placeholders = variants.map(() => '?').join(', ');
+    const row = this.client.sqlite
+      .prepare<string[], { track_identifier: string }>(
+        `SELECT track_identifier FROM favorites WHERE track_identifier IN (${placeholders}) LIMIT 1`,
+      )
+      .get(...variants);
     return Boolean(row);
   }
 
@@ -53,21 +58,32 @@ export class FavoritesRepository {
       .select({ id: favorites.trackIdentifier })
       .from(favorites)
       .all();
-    return new Set(rows.map((r) => r.id));
+    const out = new Set<string>();
+    for (const r of rows) {
+      out.add(r.id);
+      const parsed = parseCanonicalTrackId(r.id);
+      if (parsed.canonicalId) out.add(parsed.canonicalId);
+      if (parsed.prefix === 'yt' && parsed.rawId) out.add(parsed.rawId);
+    }
+    return out;
   }
 
   toggle(track: Track): { isFavorited: boolean; item?: FavoriteEntry } {
-    const existing = this.client.db
-      .select()
-      .from(favorites)
-      .where(eq(favorites.trackIdentifier, track.identifier))
-      .get();
+    const variants = getEquivalentTrackIds(track.identifier);
+    const placeholders = variants.map(() => '?').join(', ');
+    const existing =
+      variants.length > 0
+        ? this.client.sqlite
+            .prepare<string[], { track_identifier: string }>(
+              `SELECT track_identifier FROM favorites WHERE track_identifier IN (${placeholders}) LIMIT 1`,
+            )
+            .get(...variants)
+        : undefined;
 
     if (existing) {
-      this.client.db
-        .delete(favorites)
-        .where(eq(favorites.trackIdentifier, track.identifier))
-        .run();
+      this.client.sqlite
+        .prepare<string[]>(`DELETE FROM favorites WHERE track_identifier IN (${placeholders})`)
+        .run(...variants);
       return { isFavorited: false };
     }
 

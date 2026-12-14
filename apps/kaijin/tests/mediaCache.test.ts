@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import Fastify from 'fastify';
+import { AudioSourceService } from '../src/audio/audioSourceService.js';
 import { LocalMusicService } from '../src/services/localMusicService.js';
 import { MediaCacheService } from '../src/services/mediaCacheService.js';
 import { registerAudioStreamRoutes } from '../src/bridge/routes/audioStream.js';
@@ -22,7 +23,7 @@ describe('MediaCacheService & /api/cache routes', () => {
     musicDir = path.join(tmpDir, 'music');
     fs.mkdirSync(musicDir, { recursive: true });
     mediaCache = new MediaCacheService(cacheDir);
-    localMusic = new LocalMusicService(musicDir, 'local');
+    localMusic = new LocalMusicService(musicDir);
   });
 
   after(() => {
@@ -60,8 +61,10 @@ describe('MediaCacheService & /api/cache routes', () => {
     assert.equal(hit.meta.track.title, 'Never Gonna Give You Up');
 
     const app = Fastify({ logger: false });
+    const audioSource = new AudioSourceService({ localMusicService: localMusic });
     registerAudioStreamRoutes(app, {
       localMusicService: localMusic,
+      audioSourceService: audioSource,
       mediaCacheService: mediaCache,
     });
     registerCacheRoutes(app, {

@@ -2,14 +2,15 @@ import path from 'node:path';
 import { BrowserWindow, screen, shell } from 'electron';
 import type { ThemeMode } from '@kaijin-re-zero/shared';
 
-export const SPLASH_WIDTH = 420;
-export const SPLASH_COMPACT_HEIGHT = 300;
-export const SPLASH_EXPANDED_HEIGHT = 440;
+export const SPLASH_WIDTH = 300;
+export const SPLASH_COMPACT_HEIGHT = 350;
+export const SPLASH_EXPANDED_HEIGHT = 460;
 
 export interface CreateSplashWindowOptions {
   iconPath?: string;
   theme?: ThemeMode;
   shouldShowOnReady: () => boolean;
+  onShown?: () => void;
   onUserAbort: () => void;
   onClosed: () => void;
 }
@@ -57,6 +58,7 @@ export function createSplashWindow(options: CreateSplashWindowOptions): BrowserW
     if (!win.isDestroyed() && options.shouldShowOnReady()) {
       win.show();
       win.focus();
+      options.onShown?.();
     }
   });
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DEFAULT_BRIDGE_URL,
+  type AudioEngineStatus,
   type BridgeSettings,
   type DesktopPreferences,
   type HealthStatus,
@@ -45,7 +46,7 @@ export const DEFAULT_PREFS: DesktopPreferences = {
   textureIntensity: 35,
   customBackground: DEFAULT_CUSTOM_BACKGROUND,
   performanceMode: false,
-  minimizeToTray: true,
+  minimizeToTray: false,
   startMinimized: false,
   keepBackendRunning: false,
   crossfadeEnabled: false,
@@ -163,12 +164,37 @@ async function saveDesktopPreferences(
   return merged;
 }
 
+let deviceChangePauseHandler: (() => void) | null = null;
+
+function syncDeviceChangePauseListener(
+  enabled: boolean,
+  getPrefs: () => DesktopPreferences,
+): void {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return;
+  if (enabled) {
+    if (deviceChangePauseHandler) return;
+    deviceChangePauseHandler = () => {
+      if (!getPrefs().pauseOnDeviceChange) return;
+      const ps = usePlayerStore.getState();
+      if (ps.player.status === 'playing') {
+        void ps.pausePlayback();
+        useUiStore.getState().pushToast('info', 'Paused playback after audio device change');
+      }
+    };
+    navigator.mediaDevices.addEventListener('devicechange', deviceChangePauseHandler);
+  } else if (deviceChangePauseHandler) {
+    navigator.mediaDevices.removeEventListener('devicechange', deviceChangePauseHandler);
+    deviceChangePauseHandler = null;
+  }
+}
+
 interface ConnectionState {
   initialized: boolean;
   preferences: DesktopPreferences;
   status: ConnectionStatus;
   lastError: string | null;
   health: HealthStatus | null;
+  audioEngineStatus: AudioEngineStatus | null;
   bridgeSettings: BridgeSettings | null;
   remoteStatus: RemoteStatus | null;
 
@@ -176,6 +202,8 @@ interface ConnectionState {
   connectBridge: (overrideUrl?: string, overrideToken?: string) => Promise<void>;
   disconnectBridge: () => void;
   checkHealth: () => Promise<HealthStatus | null>;
+  refreshAudioEngineStatus: () => Promise<AudioEngineStatus | null>;
+  setAudioEngineStatus: (status: AudioEngineStatus | null) => void;
 
   updatePreferences: (patch: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
   updateBridgeSettings: (patch: PatchSettingsRequest) => Promise<BridgeSettings | null>;
@@ -188,13 +216,31 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   status: 'disconnected',
   lastError: null,
   health: null,
+  audioEngineStatus: null,
   bridgeSettings: null,
   remoteStatus: null,
 
   initialize: async () => {
     if (get().initialized) return;
 
-    const prefs = await loadDesktopPreferences();
+    let prefs = await loadDesktopPreferences();
+
+    // Sync actual bound loopback runtime URL & token from in-process Electron EngineHost
+    if (window.reZero?.audioSource?.getRuntimeUrl) {
+      try {
+        const runtime = await window.reZero.audioSource.getRuntimeUrl();
+        if (runtime?.bridgeUrl) {
+          prefs = {
+            ...prefs,
+            bridgeUrl: runtime.bridgeUrl,
+            bridgeToken: runtime.bridgeToken || prefs.bridgeToken,
+          };
+        }
+      } catch {
+        // Fall back to saved preferences URL
+      }
+    }
+
     useUiStore.getState().applyVisualPrefs({
       theme: prefs.theme,
       windowOpacity: prefs.windowOpacity,
@@ -220,29 +266,47 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     apiClient.configure(prefs.bridgeUrl, prefs.bridgeToken);
     set({ preferences: prefs, initialized: true });
 
-    // Pause playback when audio output device changes if enabled
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', () => {
-        if (!get().preferences.pauseOnDeviceChange) return;
-        const ps = usePlayerStore.getState();
-        if (ps.player.status === 'playing') {
-          void ps.togglePlayback();
-          useUiStore.getState().pushToast('info', 'Paused playback after audio device change');
-        }
-      });
-    }
+    // Pause playback when audio output device changes (only attach when enabled so Chromium stays lean at idle)
+    syncDeviceChangePauseListener(prefs.pauseOnDeviceChange, () => get().preferences);
 
     if (window.reZero?.hotkeys?.register) {
       void window.reZero.hotkeys.register(prefs.hotkeys, prefs.globalMediaKeysEnabled);
     }
 
+    void get().refreshAudioEngineStatus();
     await get().connectBridge(prefs.bridgeUrl, prefs.bridgeToken);
   },
 
   connectBridge: async (overrideUrl, overrideToken) => {
+    let runtimeUrl = overrideUrl;
+    let runtimeToken = overrideToken;
+    if (!runtimeUrl && window.reZero?.audioSource?.getRuntimeUrl) {
+      try {
+        const runtime = await window.reZero.audioSource.getRuntimeUrl();
+        if (runtime?.bridgeUrl) {
+          runtimeUrl = runtime.bridgeUrl;
+          if (!runtimeToken && runtime.bridgeToken) {
+            runtimeToken = runtime.bridgeToken;
+          }
+          const curPrefs = get().preferences;
+          if (curPrefs.bridgeUrl !== runtime.bridgeUrl) {
+            set({
+              preferences: {
+                ...curPrefs,
+                bridgeUrl: runtime.bridgeUrl,
+                bridgeToken: runtimeToken ?? curPrefs.bridgeToken,
+              },
+            });
+          }
+        }
+      } catch {
+        // Keep configured preferences URL
+      }
+    }
+
     const prefs = get().preferences;
-    const bridgeUrl = (overrideUrl ?? prefs.bridgeUrl).trim() || DEFAULT_BRIDGE_URL;
-    const bridgeToken = (overrideToken ?? prefs.bridgeToken).trim();
+    const bridgeUrl = (runtimeUrl ?? prefs.bridgeUrl).trim() || DEFAULT_BRIDGE_URL;
+    const bridgeToken = (runtimeToken ?? prefs.bridgeToken).trim();
 
     apiClient.configure(bridgeUrl, bridgeToken);
     set({ status: 'connecting', lastError: null });
@@ -250,7 +314,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     try {
       const health = await apiClient.getHealth();
-      set({ health });
+      set({ health, audioEngineStatus: health.audioEngine });
       if (!health.authenticated && bridgeToken) {
         set({
           status: 'unauthorized',
@@ -338,13 +402,30 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   checkHealth: async () => {
     try {
       const health = await apiClient.getHealth();
-      set({ health });
+      set({ health, audioEngineStatus: health.audioEngine });
       return health;
     } catch {
       set({ health: null });
       return null;
     }
   },
+
+  refreshAudioEngineStatus: async () => {
+    try {
+      if (window.reZero?.audioSource?.getStatus) {
+        const status = await window.reZero.audioSource.getStatus();
+        set({ audioEngineStatus: status });
+        return status;
+      }
+      const status = await apiClient.getSourcesStatus();
+      set({ audioEngineStatus: status });
+      return status;
+    } catch {
+      return get().audioEngineStatus;
+    }
+  },
+
+  setAudioEngineStatus: (audioEngineStatus) => set({ audioEngineStatus }),
 
   updatePreferences: async (patch) => {
     const prev = get().preferences;
@@ -365,6 +446,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     if (patch.autoplayEnabled !== undefined && patch.autoplayEnabled !== prev.autoplayEnabled) {
       usePlayerStore.getState().setAutoplay(next.autoplayEnabled);
+    }
+
+    if (patch.pauseOnDeviceChange !== undefined && patch.pauseOnDeviceChange !== prev.pauseOnDeviceChange) {
+      syncDeviceChangePauseListener(next.pauseOnDeviceChange, () => get().preferences);
     }
 
     syncLocalAudioFromPrefs(next, {

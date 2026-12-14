@@ -1,17 +1,34 @@
 import { z } from 'zod';
 import { MAX_VOLUME, MIN_VOLUME } from '../constants.js';
 
-export const LavalinkModeSchema = z.enum(['docker', 'local']);
-export type LavalinkMode = z.infer<typeof LavalinkModeSchema>;
-
-export const LavalinkStatusStateSchema = z.enum([
-  'starting',
-  'connecting',
-  'connected',
-  'retrying',
-  'failed',
+export const AudioEngineStateSchema = z.enum([
+  'ready',
+  'fallback',
+  'offline',
+  'initializing',
 ]);
-export type LavalinkStatusState = z.infer<typeof LavalinkStatusStateSchema>;
+export type AudioEngineState = z.infer<typeof AudioEngineStateSchema>;
+
+export const YtDlpSourceSchema = z.enum(['user', 'bundled', 'path', 'missing']);
+export type YtDlpSource = z.infer<typeof YtDlpSourceSchema>;
+
+export const SpotifyModeSchema = z.enum(['oauth', 'public']);
+export type SpotifyMode = z.infer<typeof SpotifyModeSchema>;
+
+export const AudioEngineStatusSchema = z.object({
+  state: AudioEngineStateSchema,
+  primaryEngine: z.literal('youtubei'),
+  innertubeReady: z.boolean(),
+  ytDlpReady: z.boolean(),
+  ytDlpVersion: z.string().nullable(),
+  ytDlpSource: YtDlpSourceSchema,
+  ytDlpPath: z.string().nullable(),
+  soundcloudReady: z.boolean(),
+  spotifyMode: SpotifyModeSchema,
+  proxyPort: z.number().int().positive().nullable(),
+  activeYtDlpProcesses: z.number().int().nonnegative(),
+});
+export type AudioEngineStatus = z.infer<typeof AudioEngineStatusSchema>;
 
 export const ThemeModeSchema = z.enum(['light', 'dark', 'glass-light', 'glass-dark']);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
@@ -94,9 +111,8 @@ export const BridgeSettingsSchema = z.object({
   bridgePort: z.number().int().positive(),
   musicDir: z.string(),
   defaultVolume: z.number().int().min(MIN_VOLUME).max(MAX_VOLUME),
-  lavalinkConnected: z.boolean(),
-  lavalinkPort: z.number().int().positive().optional(),
-  lavalinkMode: LavalinkModeSchema,
+  audioEngineReady: z.boolean().default(true),
+  spotifyConfigured: z.boolean().default(false),
   loudnessNormalization: z.boolean().default(false),
   loudnessMode: LoudnessModeSchema.default('normal'),
   smoothVolumeRamp: z.boolean().default(true),
@@ -129,7 +145,7 @@ export const DesktopPreferencesSchema = z.object({
     extractedPalette: null,
   }),
   performanceMode: z.boolean().default(false),
-  minimizeToTray: z.boolean().default(true),
+  minimizeToTray: z.boolean().default(false),
   startMinimized: z.boolean().default(false),
   keepBackendRunning: z.boolean().default(false),
   crossfadeEnabled: z.boolean().default(false),
@@ -166,8 +182,8 @@ export const HealthStatusSchema = z.object({
   ok: z.boolean(),
   service: z.literal('kaijin'),
   version: z.string(),
-  lavalinkConnected: z.boolean(),
-  lavalinkStatus: LavalinkStatusStateSchema.optional(),
+  engineReady: z.boolean(),
+  audioEngine: AudioEngineStatusSchema,
   authenticated: z.boolean(),
 });
 export type HealthStatus = z.infer<typeof HealthStatusSchema>;

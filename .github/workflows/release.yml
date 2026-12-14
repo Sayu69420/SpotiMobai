@@ -21,16 +21,10 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'npm'
 
-      - name: Setup Eclipse Temurin JDK 21 (for jlink JRE build)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
       - name: Install dependencies
         run: npm ci
 
-      - name: Download pinned Lavalink & build minimal JRE 21
+      - name: Download pinned yt-dlp binary & verify SHA-256
         run: npm run setup
 
       - name: Type-check & run unit tests

@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import type { AudioSourceService } from '../audio/audioSourceService.js';
 import type { PlayerController } from '../audio/playerController.js';
 import type { KaijinConfig } from '../config.js';
 import type { CacheRepository } from '../db/repositories/cacheRepo.js';
@@ -31,6 +32,7 @@ import { registerPlayerRoutes } from './routes/player.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerRemoteRoutes } from './routes/remote.js';
 import { registerSearchRoutes } from './routes/search.js';
+import { registerSourcesRoutes } from './routes/sources.js';
 import { BridgeSocketHub } from './socketHub.js';
 
 const log = createLogger('bridge:server');
@@ -38,6 +40,7 @@ const log = createLogger('bridge:server');
 export interface BridgeServerDeps {
   config: KaijinConfig;
   controller: PlayerController;
+  audioSourceService: AudioSourceService;
   historyRepo: HistoryRepository;
   favoritesRepo: FavoritesRepository;
   playlistsRepo: PlaylistsRepository;
@@ -151,8 +154,12 @@ export class KaijinBridgeServer {
     });
     registerAudioStreamRoutes(this.app, {
       localMusicService: deps.localMusicService,
-      cacheRepo: deps.cacheRepo,
+      audioSourceService: deps.audioSourceService,
       mediaCacheService: deps.mediaCacheService,
+    });
+    registerSourcesRoutes(this.app, {
+      audioSourceService: deps.audioSourceService,
+      controller: deps.controller,
     });
     if (deps.mediaCacheService) {
       registerCacheRoutes(this.app, {
@@ -245,10 +252,25 @@ export class KaijinBridgeServer {
   }
 
   async start(): Promise<{ host: string; port: number }> {
-    await this.app.listen({
-      host: this.deps.config.bridgeHost,
-      port: this.deps.config.bridgePort,
-    });
+    try {
+      await this.app.listen({
+        host: this.deps.config.bridgeHost,
+        port: this.deps.config.bridgePort,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'EADDRINUSE' && this.deps.config.bridgePort !== 0) {
+        log.warn(
+          `Port ${this.deps.config.bridgePort} is already in use; falling back to an ephemeral loopback port`,
+        );
+        await this.app.listen({
+          host: this.deps.config.bridgeHost,
+          port: 0,
+        });
+      } else {
+        throw err;
+      }
+    }
     const addr = this.app.server.address() as AddressInfo | null;
     if (addr && typeof addr.port === 'number') {
       this.boundPort = addr.port;

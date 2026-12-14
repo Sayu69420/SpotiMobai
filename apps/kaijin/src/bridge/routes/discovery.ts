@@ -48,7 +48,7 @@ export function registerDiscoveryRoutes(
     return { dismissed: true };
   });
 
-  app.get<{ Params: { name: string }; Querystring: { refresh?: string } }>(
+  app.get<{ Params: { name: string }; Querystring: { refresh?: string; browseId?: string } }>(
     '/api/artists/:name',
     async (req) => {
       const name = decodeURIComponent(req.params.name ?? '').trim();
@@ -59,7 +59,8 @@ export function registerDiscoveryRoutes(
         throw badRequest('Artist profiles service unavailable', 'SERVICE_UNAVAILABLE');
       }
       const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
-      return deps.artistProfileService.getArtistProfile(name, forceRefresh);
+      const browseId = req.query.browseId?.trim() || null;
+      return deps.artistProfileService.getArtistProfile(name, forceRefresh, browseId);
     },
   );
 

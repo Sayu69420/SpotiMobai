@@ -1,5 +1,7 @@
 import { eq } from 'drizzle-orm';
 import {
+  getEquivalentTrackIds,
+  parseCanonicalTrackId,
   sanitizeArtistName,
   sanitizeDailyMixSubtitle,
   sanitizeTrackTitle,
@@ -8,6 +10,7 @@ import {
   type DiscoveryHomeResponse,
   type Track,
 } from '@kaijin-re-zero/shared';
+import type { AudioSourceService } from '../audio/audioSourceService.js';
 import type { PlayerController } from '../audio/playerController.js';
 import type { DbClient } from '../db/client.js';
 import type { FavoritesRepository } from '../db/repositories/favoritesRepo.js';
@@ -34,7 +37,9 @@ function getTodayDateKey(): string {
 }
 
 function normalizeTrackKey(track: Pick<Track, 'identifier' | 'title' | 'author'>): string {
-  if (track.identifier) return `id:${track.identifier}`;
+  if (track.identifier) {
+    return `id:${parseCanonicalTrackId(track.identifier).canonicalId}`;
+  }
   return `ta:${track.title.trim().toLowerCase()}::${track.author.trim().toLowerCase()}`;
 }
 
@@ -55,6 +60,7 @@ export class DiscoveryService {
     private readonly controller: PlayerController,
     private readonly historyRepo: HistoryRepository,
     private readonly favoritesRepo: FavoritesRepository,
+    private readonly audioSourceService?: AudioSourceService,
   ) {}
 
   async getDailyMix(forceRefresh = false): Promise<DailyMix> {
@@ -79,7 +85,13 @@ export class DiscoveryService {
       const rows = this.dbClient.sqlite
         .prepare<[], { track_identifier: string }>('SELECT track_identifier FROM dismissed_tracks')
         .all();
-      return new Set(rows.map((r) => r.track_identifier));
+      const set = new Set<string>();
+      for (const r of rows) {
+        for (const variant of getEquivalentTrackIds(r.track_identifier)) {
+          set.add(variant);
+        }
+      }
+      return set;
     } catch {
       return new Set();
     }
@@ -100,21 +112,24 @@ export class DiscoveryService {
 
   async getHomeDiscovery(): Promise<DiscoveryHomeResponse> {
     const dismissed = this.getDismissedIdentifiers();
+    const isDismissed = (t: Track) =>
+      getEquivalentTrackIds(t.identifier).some((v) => dismissed.has(v));
+
     const [dailyMix, becauseYouListened] = await Promise.all([
       this.getDailyMix(false),
       this.buildBecauseYouListened(),
     ]);
-    const rediscover = this.buildRediscover().filter((t) => !dismissed.has(t.identifier));
+    const rediscover = this.buildRediscover().filter((t) => !isDismissed(t));
 
     return {
       dailyMix: {
         ...dailyMix,
-        tracks: dailyMix.tracks.filter((t) => !dismissed.has(t.identifier)),
+        tracks: dailyMix.tracks.filter((t) => !isDismissed(t)),
       },
       becauseYouListened: becauseYouListened
         ? {
             ...becauseYouListened,
-            tracks: becauseYouListened.tracks.filter((t) => !dismissed.has(t.identifier)),
+            tracks: becauseYouListened.tracks.filter((t) => !isDismissed(t)),
           }
         : null,
       rediscover,
@@ -131,13 +146,20 @@ export class DiscoveryService {
     limit = 6,
   ): Promise<Track[]> {
     const clampedLimit = Math.max(1, Math.min(15, limit));
-    const excludedIds = new Set<string>(this.historyRepo.getRecentIdentifiers(35));
-    for (const dismissedId of this.getDismissedIdentifiers()) {
-      excludedIds.add(dismissedId);
+    const excludedIds = new Set<string>();
+    const addExcluded = (id: string | null | undefined) => {
+      for (const v of getEquivalentTrackIds(id)) excludedIds.add(v);
+    };
+
+    for (const recentId of this.historyRepo.getRecentIdentifiers(35)) {
+      addExcluded(recentId);
     }
-    if (seed.identifier) excludedIds.add(seed.identifier);
+    for (const dismissedId of this.getDismissedIdentifiers()) {
+      addExcluded(dismissedId);
+    }
+    addExcluded(seed.identifier);
     for (const id of excludeIds) {
-      if (id) excludedIds.add(id);
+      addExcluded(id);
     }
 
     const seedTitleKey = `ta:${sanitizeTrackTitle(seed.title, seed.author).toLowerCase()}::${sanitizeArtistName(seed.author).toLowerCase()}`;
@@ -145,28 +167,33 @@ export class DiscoveryService {
     const results: Track[] = [];
 
     const tryPush = (candidate: Track): boolean => {
-      if (!candidate.identifier || excludedIds.has(candidate.identifier)) return false;
+      if (!candidate.identifier) return false;
+      if (getEquivalentTrackIds(candidate.identifier).some((v) => excludedIds.has(v))) {
+        return false;
+      }
       if (candidate.isStream) return false;
       if (candidate.durationMs > 15 * 60 * 1000) return false;
       const tKey = `ta:${sanitizeTrackTitle(candidate.title, candidate.author).toLowerCase()}::${sanitizeArtistName(candidate.author).toLowerCase()}`;
       if (seenKeys.has(tKey)) return false;
-      excludedIds.add(candidate.identifier);
+      addExcluded(candidate.identifier);
       seenKeys.add(tKey);
       results.push(candidate);
       return true;
     };
 
-    // 1. Primary: YouTube InnerTube related/radio tracks (works even without Lavalink)
+    // 1. Primary: YT Music Up Next / radio via AudioSourceService (or direct InnerTube fallback)
     const ytId = extractYoutubeVideoId(seed.uri ?? seed.identifier);
     if (ytId) {
-      const related = await fetchYoutubeRelatedTracks(ytId, clampedLimit * 2);
+      const related = this.audioSourceService
+        ? await this.audioSourceService.getUpNext(ytId, clampedLimit * 2)
+        : await fetchYoutubeRelatedTracks(ytId, clampedLimit * 2);
       for (const item of related) {
         tryPush(item);
         if (results.length >= clampedLimit) return results;
       }
     }
 
-    // 2. Fallback: Fast YouTube Music search by clean artist + title
+    // 2. Fallback: YouTube Music search by clean artist + title
     const cleanArtist = sanitizeArtistName(seed.author);
     const cleanTitle = sanitizeTrackTitle(seed.title, seed.author);
     const query =
@@ -175,26 +202,15 @@ export class DiscoveryService {
         : `${cleanTitle} mix`;
 
     try {
-      const searched = await fastYoutubeSearch(query, 12, 'ytmusic');
+      const searched = this.audioSourceService
+        ? (await this.audioSourceService.search(query, 'ytmusic', 12)).tracks
+        : await fastYoutubeSearch(query, 12, 'ytmusic');
       for (const item of searched) {
         tryPush(item);
         if (results.length >= clampedLimit) return results;
       }
     } catch (err) {
-      log.debug(`Related fallback fastYoutubeSearch failed for "${query}":`, err);
-    }
-
-    // 3. Secondary fallback: Lavalink ytmusic search when connected
-    if (results.length < clampedLimit && this.controller.isLavalinkConnected()) {
-      try {
-        const res = await this.controller.search(query, 'ytmusic', 10);
-        for (const item of res.tracks) {
-          tryPush(item);
-          if (results.length >= clampedLimit) return results;
-        }
-      } catch (err) {
-        log.debug(`Related fallback Lavalink search failed for "${query}":`, err);
-      }
+      log.debug(`Related fallback search failed for "${query}":`, err);
     }
 
     return results;
@@ -286,8 +302,8 @@ export class DiscoveryService {
 
     const seedArtists = Array.from(seedArtistsSet).slice(0, 4);
 
-    // ~60% fresh related tracks via Lavalink search if connected
-    if (this.controller.isLavalinkConnected() && seedArtists.length > 0) {
+    // ~60% fresh related tracks via in-process AudioSourceService when ready
+    if (this.controller.isAudioEngineReady() && seedArtists.length > 0) {
       const queries = seedArtists.slice(0, 3).map((artist) => `${artist} mix`);
       for (const q of queries) {
         if (freshPool.length >= TARGET_MIX_SIZE - familiarPool.length) break;
@@ -303,7 +319,7 @@ export class DiscoveryService {
       }
     }
 
-    // Fill remainder from familiar candidates if Lavalink returned fewer tracks
+    // Fill remainder from familiar candidates if fewer remote tracks returned
     for (const track of familiarCandidates) {
       if (familiarPool.length + freshPool.length >= TARGET_MIX_SIZE) break;
       addUnique(familiarPool, track);
@@ -342,7 +358,7 @@ export class DiscoveryService {
     const tracks: Track[] = [];
     const seen = new Set<string>([normalizeTrackKey(seed)]);
 
-    if (this.controller.isLavalinkConnected()) {
+    if (this.controller.isAudioEngineReady()) {
       try {
         const query =
           seed.author && seed.author !== 'Unknown Artist'
@@ -375,7 +391,6 @@ export class DiscoveryService {
     const favs = this.favoritesRepo.list();
     if (favs.length === 0) return [];
 
-    // Fetch last played timestamp per track_identifier
     const lastPlayedRows = this.dbClient.sqlite
       .prepare<[], { track_identifier: string; last_played_at: string }>(
         `SELECT track_identifier, MAX(played_at) AS last_played_at
@@ -388,7 +403,10 @@ export class DiscoveryService {
     for (const row of lastPlayedRows) {
       const ts = Date.parse(row.last_played_at);
       if (Number.isFinite(ts)) {
-        lastPlayedMap.set(row.track_identifier, ts);
+        for (const variant of getEquivalentTrackIds(row.track_identifier)) {
+          const prev = lastPlayedMap.get(variant) ?? 0;
+          if (ts > prev) lastPlayedMap.set(variant, ts);
+        }
       }
     }
 
@@ -402,7 +420,6 @@ export class DiscoveryService {
       return stale.slice(0, 10);
     }
 
-    // Graceful fallback: oldest-played favorites
     const sortedByOldest = [...favs].sort((a, b) => {
       const tsA = lastPlayedMap.get(a.identifier) ?? 0;
       const tsB = lastPlayedMap.get(b.identifier) ?? 0;

@@ -3,15 +3,21 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AUDIO_FILTER_PRESETS,
+  isSameTrackId,
   sanitizeArtistName,
   sanitizeTrackTitle,
   stripEmojis,
   type AudioFilterPreset,
+  type SearchResult,
+  type SearchSource,
   type Track,
 } from '@kaijin-re-zero/shared';
 import {
   Bookmark,
+  Check,
+  Download,
   Home,
+  Link2,
   ListEnd,
   ListMusic,
   ListPlus,
@@ -26,20 +32,31 @@ import {
   SlidersHorizontal,
   UserRound,
 } from 'lucide-react';
-import { useLiquidMorph } from '@/components/LiquidMorph';
+import { getSourceBadgeClass, SourceBrandMark, SpotifyMark } from '@/components/BrandIcons';
+import { LiquidMorphPill, useLiquidMorph } from '@/components/LiquidMorph';
 import { apiClient } from '@/lib/apiClient';
 import { computeContextMenuPosition } from '@/lib/contextMenuPosition';
-import { formatTime } from '@/lib/format';
+import { formatSourceLabel, formatTime } from '@/lib/format';
 import {
   resolveQuickJumpEnterIntent,
   type QuickJumpEnterIntent,
 } from '@/lib/quickJumpHelpers';
+import { useConnectionStore } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
 
 export { resolveQuickJumpEnterIntent, type QuickJumpEnterIntent };
+
+type QuickJumpSourceTab = 'all' | 'ytmusic' | 'spotify' | 'soundcloud';
+
+const QUICK_JUMP_SOURCES: Array<{ id: QuickJumpSourceTab; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'ytmusic', label: 'YT Music' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+];
 
 interface PaletteAction {
   id: string;
@@ -71,6 +88,74 @@ const FILTER_DISPLAY: Record<AudioFilterPreset, string> = {
   vaporwave: 'Vaporwave',
 };
 
+function detectDirectMusicUrl(raw: string): {
+  provider: SearchSource;
+  label: string;
+  isPlaylistLike: boolean;
+} | null {
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const full = trimmed.toLowerCase();
+    if (host.includes('music.youtube.com')) {
+      return {
+        provider: 'ytmusic',
+        label: 'YouTube Music',
+        isPlaylistLike: full.includes('list=') || full.includes('/playlist'),
+      };
+    }
+    if (host.includes('youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      return {
+        provider: 'youtube',
+        label: 'YouTube',
+        isPlaylistLike: full.includes('list=') || full.includes('/playlist'),
+      };
+    }
+    if (host.includes('spotify.com')) {
+      return {
+        provider: 'spotify',
+        label: 'Spotify',
+        isPlaylistLike: full.includes('/playlist/') || full.includes('/album/'),
+      };
+    }
+    if (host.includes('soundcloud.com') || host === 'snd.sc') {
+      return {
+        provider: 'soundcloud',
+        label: 'SoundCloud',
+        isPlaylistLike: full.includes('/sets/'),
+      };
+    }
+    return {
+      provider: 'url',
+      label: 'Direct Link',
+      isPlaylistLike: full.includes('playlist') || full.includes('list='),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function mergeQuickJumpTracks(buckets: {
+  ytmusic: Track[];
+  spotify: Track[];
+  soundcloud: Track[];
+}): Track[] {
+  const merged: Track[] = [];
+  const pushUnique = (t: Track) => {
+    if (merged.length >= 10) return;
+    if (!merged.some((existing) => isSameTrackId(existing.identifier, t.identifier))) {
+      merged.push(t);
+    }
+  };
+  for (const t of buckets.ytmusic.slice(0, 5)) pushUnique(t);
+  for (const t of buckets.spotify.slice(0, 3)) pushUnique(t);
+  for (const t of buckets.soundcloud.slice(0, 3)) pushUnique(t);
+  for (const t of buckets.ytmusic.slice(5)) pushUnique(t);
+  return merged;
+}
+
 export const CommandPalette: React.FC = () => {
   const open = useUiStore((s) => s.commandPaletteOpen);
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen);
@@ -81,13 +166,19 @@ export const CommandPalette: React.FC = () => {
   const openTrackContextMenu = useUiStore((s) => s.openTrackContextMenu);
   const closeTrackContextMenu = useUiStore((s) => s.closeTrackContextMenu);
 
+  const spotifyConfigured = useConnectionStore(
+    (s) => Boolean(s.bridgeSettings?.spotifyConfigured),
+  );
+
   const playlists = useLibraryStore((s) => s.playlists);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
+  const importPlaylist = useLibraryStore((s) => s.importPlaylist);
 
   const activeFilters = usePlayerStore((s) => s.player.filters.activePresets);
   const activeEqPreset = usePlayerStore((s) => s.player.filters.eqPreset);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const playTracks = usePlayerStore((s) => s.playTracks);
   const playPlaylist = usePlayerStore((s) => s.playPlaylist);
   const playDailyMix = usePlayerStore((s) => s.playDailyMix);
   const toggleFilter = usePlayerStore((s) => s.toggleFilter);
@@ -96,9 +187,14 @@ export const CommandPalette: React.FC = () => {
   const morph = useLiquidMorph({ intensity: 'subtle', duration: 0.16 });
 
   const [query, setQuery] = useState('');
+  const [sourceTab, setSourceTab] = useState<QuickJumpSourceTab>('all');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchTracks, setSearchTracks] = useState<Track[]>([]);
+  const [resolvedUrlResult, setResolvedUrlResult] = useState<SearchResult | null>(null);
+  const [needsSpotifyAuth, setNeedsSpotifyAuth] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [importingUrl, setImportingUrl] = useState(false);
+  const [importedUrlDone, setImportedUrlDone] = useState(false);
 
   // Anchored Playlist Picker popover for inline "Add to Playlist" row icon
   const [playlistPicker, setPlaylistPicker] = useState<PlaylistPickerState | null>(null);
@@ -115,8 +211,13 @@ export const CommandPalette: React.FC = () => {
   const playlistPickerOpenRef = useRef(false);
   const wasOverlayOpenRef = useRef(false);
   const prevOpenRef = useRef(false);
+  const searchGenRef = useRef(0);
 
   playlistPickerOpenRef.current = playlistPicker !== null;
+
+  const trimmedQuery = query.trim();
+  const detectedUrl = useMemo(() => detectDirectMusicUrl(trimmedQuery), [trimmedQuery]);
+  const isDirectUrl = detectedUrl !== null;
 
   // Reset search state on open; clean up any open overlays when Quick Jump closes
   useEffect(() => {
@@ -125,8 +226,13 @@ export const CommandPalette: React.FC = () => {
 
     if (open) {
       setQuery('');
+      setSourceTab('all');
       setSelectedIndex(0);
       setSearchTracks([]);
+      setResolvedUrlResult(null);
+      setNeedsSpotifyAuth(false);
+      setImportingUrl(false);
+      setImportedUrlDone(false);
       setPlaylistPicker(null);
       setCreatingPlaylist(false);
       setNewPlaylistName('');
@@ -198,11 +304,9 @@ export const CommandPalette: React.FC = () => {
           e.button === 0 &&
           trigger?.getAttribute('data-playlist-trigger-id') === playlistPicker.track.identifier
         ) {
-          // Let the same row's Add to Playlist trigger toggle it closed on click.
           return;
         }
         if (e.button === 0 && !target?.closest('[data-quick-jump-panel="true"]')) {
-          // Clicking the Quick Jump backdrop closes ONLY the picker first.
           e.stopPropagation();
         }
         setPlaylistPicker(null);
@@ -259,37 +363,112 @@ export const CommandPalette: React.FC = () => {
     return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, [open, setOpen]);
 
-  // Debounced live track search when user types >= 2 chars
+  // Debounced live multi-source search / direct URL resolution
   useEffect(() => {
     if (!open) return;
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
+    if (trimmedQuery.length < 2) {
       setSearchTracks([]);
+      setResolvedUrlResult(null);
+      setNeedsSpotifyAuth(false);
       setSearching(false);
+      setImportedUrlDone(false);
       return;
     }
 
     const ctrl = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const gen = ++searchGenRef.current;
+
+    const timer = window.setTimeout(() => {
       setSearching(true);
-      try {
-        const res = await apiClient.search(trimmed, undefined, 10, ctrl.signal);
-        setSearchTracks(res.tracks.slice(0, 8));
-      } catch {
-        // Ignore abort or offline error
-      } finally {
-        setSearching(false);
+      setNeedsSpotifyAuth(false);
+      setImportedUrlDone(false);
+      setSearchTracks([]);
+
+      if (isDirectUrl) {
+        setResolvedUrlResult(null);
+        void apiClient
+          .search(trimmedQuery, 'url', 25, ctrl.signal)
+          .then((res) => {
+            if (ctrl.signal.aborted || gen !== searchGenRef.current) return;
+            setResolvedUrlResult(res);
+            setSearchTracks(res.tracks.slice(0, 8));
+            setSearching(false);
+          })
+          .catch(() => {
+            if (!ctrl.signal.aborted && gen === searchGenRef.current) {
+              setResolvedUrlResult(null);
+              setSearchTracks([]);
+              setSearching(false);
+            }
+          });
+        return;
       }
-    }, 150);
+
+      setResolvedUrlResult(null);
+
+      // Progressive multi-source fan-out for "All" mode
+      if (sourceTab === 'all') {
+        const buckets: { ytmusic: Track[]; spotify: Track[]; soundcloud: Track[] } = {
+          ytmusic: [],
+          spotify: [],
+          soundcloud: [],
+        };
+        const sources: Array<{ key: 'ytmusic' | 'soundcloud' | 'spotify'; limit: number }> = [
+          { key: 'ytmusic', limit: 6 },
+          { key: 'soundcloud', limit: 4 },
+        ];
+        if (spotifyConfigured) {
+          sources.push({ key: 'spotify', limit: 4 });
+        }
+        let settled = 0;
+        const finishOne = () => {
+          settled += 1;
+          if (ctrl.signal.aborted || gen !== searchGenRef.current) return;
+          setSearchTracks(mergeQuickJumpTracks(buckets));
+          if (settled >= sources.length) {
+            setSearching(false);
+          }
+        };
+
+        for (const spec of sources) {
+          void apiClient
+            .search(trimmedQuery, spec.key, spec.limit, ctrl.signal)
+            .then((res) => {
+              if (ctrl.signal.aborted || gen !== searchGenRef.current) return;
+              buckets[spec.key] = res.tracks;
+              finishOne();
+            })
+            .catch(() => {
+              finishOne();
+            });
+        }
+        return;
+      }
+
+      void apiClient
+        .search(trimmedQuery, sourceTab, 10, ctrl.signal)
+        .then((res) => {
+          if (ctrl.signal.aborted || gen !== searchGenRef.current) return;
+          setNeedsSpotifyAuth(sourceTab === 'spotify' && Boolean(res.needsSpotifyAuth));
+          setSearchTracks(res.tracks.slice(0, 8));
+          setSearching(false);
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted && gen === searchGenRef.current) {
+            setSearchTracks([]);
+            setSearching(false);
+          }
+        });
+    }, isDirectUrl ? 80 : 150);
 
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [open, query]);
+  }, [open, trimmedQuery, isDirectUrl, sourceTab, spotifyConfigured]);
 
   const actions = useMemo<PaletteAction[]>(() => {
-    const q = query.trim().toLowerCase();
+    const q = trimmedQuery.toLowerCase();
     const list: PaletteAction[] = [];
 
     // 1. Live track search results
@@ -298,7 +477,7 @@ export const CommandPalette: React.FC = () => {
       const durationLabel = track.isStream ? 'LIVE' : formatTime(track.durationMs);
       list.push({
         id: `track:${track.identifier}`,
-        section: 'Tracks',
+        section: isDirectUrl ? 'Resolved Tracks' : 'Tracks',
         label: sanitizeTrackTitle(track.title, track.author),
         sublabel: `${cleanArtist} • ${durationLabel}`,
         icon: <Play size={14} />,
@@ -349,7 +528,7 @@ export const CommandPalette: React.FC = () => {
         section: 'Navigation',
         label: 'Go to Search',
         icon: <Search size={14} />,
-        run: () => pushRoute({ view: 'search', initialQuery: query.trim() || undefined }),
+        run: () => pushRoute({ view: 'search', initialQuery: trimmedQuery || undefined }),
       },
       {
         id: 'nav:library',
@@ -430,7 +609,8 @@ export const CommandPalette: React.FC = () => {
 
     return [...list, ...filteredStatic];
   }, [
-    query,
+    trimmedQuery,
+    isDirectUrl,
     searchTracks,
     isMiniMode,
     activeFilters,
@@ -447,7 +627,7 @@ export const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query, actions.length]);
+  }, [query, sourceTab, actions.length]);
 
   useEffect(() => {
     if (!open || !lastNavWasKeyboardRef.current) return;
@@ -455,11 +635,11 @@ export const CommandPalette: React.FC = () => {
   }, [selectedIndex, open]);
 
   const navigateToArtist = useCallback(
-    (artistName: string) => {
+    (artistName: string, artistBrowseId?: string | null) => {
       setPlaylistPicker(null);
       closeTrackContextMenu();
       setOpen(false);
-      pushRoute({ view: 'artist', artistName });
+      pushRoute({ view: 'artist', artistName, artistBrowseId: artistBrowseId ?? null });
     },
     [closeTrackContextMenu, setOpen, pushRoute],
   );
@@ -474,6 +654,22 @@ export const CommandPalette: React.FC = () => {
     },
     [closeTrackContextMenu, setOpen],
   );
+
+  const handleImportDirectUrlPlaylist = async () => {
+    if (!trimmedQuery || importingUrl) return;
+    setImportingUrl(true);
+    try {
+      const created = await importPlaylist(
+        trimmedQuery,
+        resolvedUrlResult?.playlistName || undefined,
+      );
+      if (created) {
+        setImportedUrlDone(true);
+      }
+    } finally {
+      setImportingUrl(false);
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // Do not intercept keys while TrackContextMenu or PlaylistPicker is open above Quick Jump
@@ -502,7 +698,6 @@ export const CommandPalette: React.FC = () => {
       return;
     }
     if (e.key === 'Enter') {
-      // Allow focused inline buttons (artist link or row icon actions) to handle Enter natively
       if (e.target !== inputRef.current && e.target instanceof HTMLButtonElement) {
         return;
       }
@@ -561,6 +756,17 @@ export const CommandPalette: React.FC = () => {
       )
     : { left: 0, top: 0, originX: 'left' as const, originY: 'top' as const };
 
+  const showDirectUrlActions = Boolean(
+    isDirectUrl && resolvedUrlResult && resolvedUrlResult.tracks.length > 0,
+  );
+  const canImportDirectUrl = Boolean(
+    showDirectUrlActions &&
+      resolvedUrlResult &&
+      (resolvedUrlResult.loadType === 'playlist' ||
+        detectedUrl?.isPlaylistLike ||
+        resolvedUrlResult.tracks.length > 1),
+  );
+
   return (
     <>
       <AnimatePresence>
@@ -577,7 +783,7 @@ export const CommandPalette: React.FC = () => {
               }
               setOpen(false);
             }}
-            className="fixed inset-0 z-[90] flex items-start justify-center bg-black/35 px-4 pt-[11vh] backdrop-blur-[4px]"
+            className="fixed inset-0 z-[90] flex items-start justify-center bg-black/35 px-4 pt-[10vh] backdrop-blur-[4px]"
           >
             <motion.div
               data-quick-jump-panel="true"
@@ -590,11 +796,15 @@ export const CommandPalette: React.FC = () => {
               transition={morph.transition}
               onMouseDown={(e) => e.stopPropagation()}
               onKeyDown={handleKeyDown}
-              className="rz-panel rz-popover flex w-full max-w-[620px] flex-col overflow-hidden rounded-[22px] text-[#111111] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.3)] dark:text-[#F5F5F7] dark:shadow-[0_28px_72px_-16px_rgba(0,0,0,0.75)]"
+              className="rz-panel rz-popover flex w-full max-w-[640px] flex-col overflow-hidden rounded-[22px] text-[#111111] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.3)] dark:text-[#F5F5F7] dark:shadow-[0_28px_72px_-16px_rgba(0,0,0,0.75)]"
             >
               {/* Search Input */}
-              <div className="flex items-center gap-3 border-b border-black/[0.07] px-4 py-3.5 dark:border-white/[0.09]">
-                <Search size={17} className="shrink-0 text-[#5A5A60] dark:text-[#A1A1AA]" />
+              <div className="flex items-center gap-3 border-b border-black/[0.06] px-4 py-3.5 dark:border-white/[0.08]">
+                {isDirectUrl ? (
+                  <Link2 size={17} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Search size={17} className="shrink-0 text-[#5A5A60] dark:text-[#A1A1AA]" />
+                )}
                 <input
                   ref={inputRef}
                   type="text"
@@ -606,23 +816,188 @@ export const CommandPalette: React.FC = () => {
                   }
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search songs, playlists, DSP filters, or actions…"
+                  placeholder="Search songs, paste a YouTube / Spotify / SoundCloud link, or run an action…"
                   className="min-w-0 flex-1 bg-transparent text-[14px] font-medium text-[#111111] outline-none placeholder:text-[#5A5A60] dark:text-[#F5F5F7] dark:placeholder:text-[#A1A1AA]"
                 />
                 {searching && (
-                  <Loader2 size={15} className="shrink-0 animate-spin text-[#5A5A60] dark:text-[#A1A1AA]" />
+                  <Loader2
+                    size={15}
+                    className="shrink-0 animate-spin text-[#5A5A60] dark:text-[#A1A1AA]"
+                  />
                 )}
                 <kbd className="rounded-md bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#4B4B52] dark:bg-white/[0.1] dark:text-[#C4C4CC]">
                   ESC
                 </kbd>
               </div>
 
+              {/* Compact Multi-Source Filter Pills Bar */}
+              <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] px-3.5 py-2 dark:border-white/[0.08]">
+                <div
+                  role="tablist"
+                  aria-label="Quick Jump music sources"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-black/[0.045] p-0.5 dark:bg-white/[0.065]"
+                >
+                  {QUICK_JUMP_SOURCES.map((tab) => {
+                    const active = sourceTab === tab.id && !isDirectUrl;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setSourceTab(tab.id);
+                          inputRef.current?.focus();
+                        }}
+                        className={`relative inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/30 dark:focus-visible:ring-white/35 ${
+                          active
+                            ? 'text-white dark:text-[#111111]'
+                            : 'text-[#55555B] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:text-white'
+                        }`}
+                      >
+                        {active && (
+                          <LiquidMorphPill
+                            layoutId="quick-jump-source-pill"
+                            intensity="subtle"
+                            className="rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
+                          />
+                        )}
+                        <span className="relative z-10 inline-flex items-center gap-1">
+                          <SourceBrandMark source={tab.id} size={11} />
+                          {tab.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {isDirectUrl && detectedUrl && (
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${getSourceBadgeClass(
+                      detectedUrl.provider,
+                    )}`}
+                  >
+                    <SourceBrandMark source={detectedUrl.provider} size={10} />
+                    {detectedUrl.label} Link
+                  </span>
+                )}
+              </div>
+
+              {/* Direct URL Quick Action Strip */}
+              {showDirectUrlActions && resolvedUrlResult && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] bg-black/[0.025] px-4 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.035]">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                      {resolvedUrlResult.loadType === 'playlist'
+                        ? resolvedUrlResult.playlistName || 'Resolved Playlist'
+                        : sanitizeTrackTitle(
+                            resolvedUrlResult.tracks[0].title,
+                            resolvedUrlResult.tracks[0].author,
+                          )}
+                    </p>
+                    <p className="truncate text-[11px] tabular-nums text-[#55555B] dark:text-[#A1A1AA]">
+                      {resolvedUrlResult.tracks.length}{' '}
+                      {resolvedUrlResult.tracks.length === 1 ? 'track' : 'tracks'} resolved
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        if (resolvedUrlResult.tracks.length > 1) {
+                          void playTracks(resolvedUrlResult.tracks, 'now');
+                        } else {
+                          void playTrack(resolvedUrlResult.tracks[0], 'now');
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#111111] px-3 py-1 text-[11.5px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                    >
+                      <Play size={11} fill="currentColor" />
+                      Play
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (resolvedUrlResult.tracks.length > 1) {
+                          void playTracks(resolvedUrlResult.tracks, 'next');
+                        } else {
+                          void playTrack(resolvedUrlResult.tracks[0], 'next');
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] transition hover:bg-black/[0.11] dark:bg-white/[0.1] dark:text-[#F5F5F7] dark:hover:bg-white/[0.16]"
+                    >
+                      <ListPlus size={11} />
+                      Play Next
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (resolvedUrlResult.tracks.length > 1) {
+                          void playTracks(resolvedUrlResult.tracks, 'end');
+                        } else {
+                          void playTrack(resolvedUrlResult.tracks[0], 'end');
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] transition hover:bg-black/[0.11] dark:bg-white/[0.1] dark:text-[#F5F5F7] dark:hover:bg-white/[0.16]"
+                    >
+                      <ListEnd size={11} />
+                      Queue
+                    </button>
+                    {canImportDirectUrl && (
+                      <button
+                        type="button"
+                        disabled={importingUrl || importedUrlDone}
+                        onClick={() => void handleImportDirectUrlPlaylist()}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.1] bg-white/80 px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] transition hover:bg-white disabled:opacity-60 dark:border-white/[0.14] dark:bg-white/[0.09] dark:text-[#F5F5F7]"
+                      >
+                        {importingUrl ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : importedUrlDone ? (
+                          <Check size={11} className="text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Download size={11} />
+                        )}
+                        {importingUrl ? 'Importing…' : importedUrlDone ? 'Imported' : 'Import Playlist'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Non-intrusive inline Spotify setup prompt ONLY in Spotify tab when needed */}
+              {sourceTab === 'spotify' && !isDirectUrl && needsSpotifyAuth && (
+                <div className="mx-2.5 mt-2 flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.07] px-3 py-2.5 text-[12px]">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <SpotifyMark
+                      size={16}
+                      className="shrink-0 text-emerald-700 dark:text-emerald-300"
+                    />
+                    <p className="min-w-0 leading-snug text-[#27272A] dark:text-[#D4D4DC]">
+                      Add optional Spotify credentials in Settings for keyword search. Pasting{' '}
+                      <code className="font-mono text-[11px]">open.spotify.com</code> links already
+                      works.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      pushRoute({ view: 'settings', section: 'sources' });
+                    }}
+                    className="shrink-0 cursor-pointer rounded-full bg-[#111111] px-3 py-1 text-[11.5px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                  >
+                    Settings → Sources
+                  </button>
+                </div>
+              )}
+
               {/* Results List */}
               <div
                 id="quick-jump-listbox"
                 role="listbox"
                 aria-label="Quick Jump results"
-                className="rz-scroll max-h-[416px] overflow-y-auto overflow-x-hidden overscroll-contain p-2"
+                className="rz-scroll max-h-[396px] overflow-y-auto overflow-x-hidden overscroll-contain p-2"
               >
                 {actions.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center text-[#5A5A60] dark:text-[#A1A1AA]">
@@ -634,10 +1009,14 @@ export const CommandPalette: React.FC = () => {
                     const active = idx === selectedIndex;
                     const showHeader = idx === 0 || actions[idx - 1].section !== item.section;
                     const isPlaylistPickerOpenForRow = Boolean(
-                      item.track && playlistPicker?.track.identifier === item.track.identifier,
+                      item.track &&
+                        playlistPicker &&
+                        isSameTrackId(playlistPicker.track.identifier, item.track.identifier),
                     );
                     const isContextMenuOpenForRow = Boolean(
-                      item.track && contextMenu?.track.identifier === item.track.identifier,
+                      item.track &&
+                        contextMenu &&
+                        isSameTrackId(contextMenu.track.identifier, item.track.identifier),
                     );
                     const rowHasOpenPopover =
                       isPlaylistPickerOpenForRow || isContextMenuOpenForRow;
@@ -645,7 +1024,7 @@ export const CommandPalette: React.FC = () => {
                     return (
                       <React.Fragment key={item.id}>
                         {showHeader && (
-                          <p className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#5A5A60] dark:text-[#A1A1AA]">
+                          <p className="px-2.5 pt-2 pb-1 text-[11px] font-semibold text-[#5A5A60] dark:text-[#A1A1AA]">
                             {item.section}
                           </p>
                         )}
@@ -684,24 +1063,16 @@ export const CommandPalette: React.FC = () => {
                             active
                               ? {
                                   backgroundImage:
-                                    'linear-gradient(90deg, color-mix(in srgb, var(--rz-accent, currentColor) 10%, transparent), transparent 68%)',
+                                    'linear-gradient(90deg, color-mix(in srgb, var(--rz-accent, currentColor) 10%, transparent), transparent 72%)',
                                 }
                               : undefined
                           }
                           className={`group relative flex w-full cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 ${
                             active
-                              ? 'bg-black/[0.065] text-[#111111] ring-1 ring-inset ring-black/[0.11] dark:bg-white/[0.095] dark:text-[#F5F5F7] dark:ring-white/[0.14]'
+                              ? 'bg-black/[0.065] text-[#111111] ring-1 ring-inset ring-black/[0.12] dark:bg-white/[0.095] dark:text-[#F5F5F7] dark:ring-white/[0.15]'
                               : 'text-[#111111] hover:bg-black/[0.035] dark:text-[#F5F5F7] dark:hover:bg-white/[0.055]'
                           }`}
                         >
-                          {active && (
-                            <span
-                              aria-hidden="true"
-                              style={{ backgroundColor: 'var(--rz-accent, currentColor)' }}
-                              className="pointer-events-none absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full opacity-75"
-                            />
-                          )}
-
                           {item.artworkUrl !== undefined ? (
                             <div className="h-8 w-8 shrink-0 overflow-hidden rounded-lg ring-1 ring-black/[0.06] dark:ring-white/[0.08]">
                               <ArtworkImage
@@ -729,7 +1100,7 @@ export const CommandPalette: React.FC = () => {
                             </p>
                             {item.track && item.cleanArtist ? (
                               <div
-                                className={`flex min-w-0 items-center gap-1.5 text-[11.5px] leading-tight ${
+                                className={`mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-tight ${
                                   active
                                     ? 'text-[#424248] dark:text-[#C8C8D0]'
                                     : 'text-[#5A5A60] dark:text-[#A1A1AA]'
@@ -741,13 +1112,24 @@ export const CommandPalette: React.FC = () => {
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    navigateToArtist(item.cleanArtist!);
+                                    navigateToArtist(
+                                      item.cleanArtist!,
+                                      item.track?.artistBrowseId,
+                                    );
                                   }}
                                   title={`Go to ${item.cleanArtist}`}
                                   className="min-w-0 max-w-full cursor-pointer truncate text-left font-medium transition-colors hover:text-[#111111] hover:underline underline-offset-2 focus-visible:underline focus-visible:outline-none dark:hover:text-white"
                                 >
                                   {item.cleanArtist}
                                 </button>
+                                <span
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-[1px] text-[10px] font-semibold ${getSourceBadgeClass(
+                                    item.track.source,
+                                  )}`}
+                                >
+                                  <SourceBrandMark source={item.track.source} size={9} />
+                                  {formatSourceLabel(item.track.source)}
+                                </span>
                                 {item.durationLabel && (
                                   <>
                                     <span aria-hidden="true" className="shrink-0 opacity-45">
@@ -859,7 +1241,10 @@ export const CommandPalette: React.FC = () => {
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (item.cleanArtist) {
-                                    navigateToArtist(item.cleanArtist);
+                                    navigateToArtist(
+                                      item.cleanArtist,
+                                      item.track?.artistBrowseId,
+                                    );
                                   }
                                 }}
                                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#4B4B52] transition-colors hover:bg-black/[0.08] hover:text-[#111111] focus-visible:ring-1 focus-visible:ring-black/30 focus-visible:outline-none dark:text-[#B4B4BC] dark:hover:bg-white/[0.14] dark:hover:text-white dark:focus-visible:ring-white/35"
@@ -978,10 +1363,10 @@ export const CommandPalette: React.FC = () => {
                 className="rz-panel rz-popover z-[120] w-[228px] select-none overflow-hidden rounded-2xl p-1.5 text-[12.5px] text-[#111111] shadow-[0_18px_48px_-12px_rgba(0,0,0,0.28)] dark:text-[#F5F5F7] dark:shadow-[0_22px_56px_-12px_rgba(0,0,0,0.72)]"
               >
                 <div className="mb-1 border-b border-black/[0.07] px-2.5 py-1.5 dark:border-white/[0.09]">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#5A5A60] dark:text-[#A1A1AA]">
+                  <p className="text-[11px] font-semibold text-[#5A5A60] dark:text-[#A1A1AA]">
                     Add to Playlist
                   </p>
-                  <p className="truncate text-[11.5px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                  <p className="truncate text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
                     {sanitizeTrackTitle(playlistPicker.track.title, playlistPicker.track.author)}
                   </p>
                 </div>

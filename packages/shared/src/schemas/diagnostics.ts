@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AudioEngineStatusSchema } from './settings.js';
 
 export const LogLevelSchema = z.enum(['debug', 'info', 'warn', 'error']);
 export type LogLevel = z.infer<typeof LogLevelSchema>;
@@ -23,13 +24,7 @@ export type CacheStats = z.infer<typeof CacheStatsSchema>;
 
 export const DiagnosticsSnapshotSchema = z.object({
   uptimeSec: z.number().nonnegative(),
-  lavalinkPingMs: z.number(),
-  lavalinkConnected: z.boolean(),
-  lavalinkVersion: z.string().nullable().optional(),
-  lavalinkMemoryUsedMb: z.number().nullable().optional(),
-  lavalinkMemoryAllocatedMb: z.number().nullable().optional(),
-  lavalinkMemoryReservableMb: z.number().nullable().optional(),
-  lavalinkCpuLoad: z.number().nullable().optional(),
+  audioEngine: AudioEngineStatusSchema,
   trackTitle: z.string().nullable(),
   streamCodec: z.string().nullable(),
   streamBitrateKbps: z.number().nullable(),

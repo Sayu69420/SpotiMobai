@@ -236,7 +236,15 @@ export class HistoryRepository {
         SELECT
           SUM(CASE WHEN counted_play = 1 THEN 1 ELSE 0 END) AS total_plays,
           COALESCE(SUM(listened_ms), 0) AS total_duration_ms,
-          COUNT(DISTINCT CASE WHEN counted_play = 1 THEN track_identifier ELSE NULL END) AS unique_tracks
+          COUNT(DISTINCT CASE
+            WHEN counted_play = 1 THEN
+              CASE
+                WHEN LENGTH(track_identifier) = 11 AND INSTR(track_identifier, ':') = 0
+                  THEN 'yt:' || track_identifier
+                ELSE track_identifier
+              END
+            ELSE NULL
+          END) AS unique_tracks
         FROM listening_history
       `)
       .get();
@@ -257,13 +265,17 @@ export class HistoryRepository {
         FROM listening_history h
         INNER JOIN (
           SELECT
-            track_identifier,
+            CASE
+              WHEN LENGTH(track_identifier) = 11 AND INSTR(track_identifier, ':') = 0
+                THEN 'yt:' || track_identifier
+              ELSE track_identifier
+            END AS canonical_id,
             MAX(id) AS latest_id,
             COUNT(*) AS play_count,
             MAX(played_at) AS last_played_at
           FROM listening_history
           WHERE counted_play = 1
-          GROUP BY track_identifier
+          GROUP BY canonical_id
         ) agg ON h.id = agg.latest_id
         ORDER BY agg.play_count DESC, h.id DESC
         LIMIT ?

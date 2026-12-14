@@ -6,8 +6,8 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { AudioSourceService } from '../src/audio/audioSourceService.js';
 import { KaijinFilterManager } from '../src/audio/filterManager.js';
-import { LavalinkRestClient } from '../src/audio/lavalinkRestClient.js';
 import { PlayerController } from '../src/audio/playerController.js';
 import { KaijinBridgeServer } from '../src/bridge/server.js';
 import { loadConfig } from '../src/config.js';
@@ -19,18 +19,18 @@ import { HistoryRepository } from '../src/db/repositories/historyRepo.js';
 import { PlaylistsRepository } from '../src/db/repositories/playlistsRepo.js';
 import { SettingsRepository } from '../src/db/repositories/settingsRepo.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { createKaijinRuntime } from '../src/index.js';
 import { DiagnosticsService } from '../src/services/diagnosticsService.js';
 import { LocalMusicService } from '../src/services/localMusicService.js';
 import { LyricsService } from '../src/services/lyricsService.js';
 
 const TEST_BRIDGE_TOKEN = 'test_bridge_token_0123456789abcdef';
-const TEST_LAVALINK_PWD = 'test_lavalink_secret_0123456789abcdef';
 const TEST_PAYLOAD_SIZE = 1_200_000; // > 2 x 512 KiB chunks
 
-describe('Audio Pipeline & Standalone Lavalink REST', () => {
+describe('Audio Pipeline, Range Proxy & In-Process Multi-Source Bridge', () => {
   let dbClient: DbClient;
+  let audioSourceService: AudioSourceService;
   let controller: PlayerController;
-  let lavalinkClient: LavalinkRestClient;
   let bridgeServer: KaijinBridgeServer;
   let bridgeBaseUrl: string;
   let localMusicService: LocalMusicService;
@@ -38,8 +38,6 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
 
   let upstreamServer: http.Server;
   let upstreamBaseUrl: string;
-  let mockLavalinkServer: http.Server;
-  let mockLavalinkPort: number;
   const payload = crypto.randomBytes(TEST_PAYLOAD_SIZE);
 
   let chunk2Faults = 0;
@@ -49,74 +47,7 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaijin-audio-test-'));
     fs.writeFileSync(path.join(tempDir, 'sample.flac'), Buffer.from('fLaC' + '0'.repeat(1020)));
 
-    // 1. Mock Lavalink v4 REST server
-    mockLavalinkServer = http.createServer((req, res) => {
-      if (req.headers.authorization !== TEST_LAVALINK_PWD) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ message: 'Unauthorized' }));
-        return;
-      }
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
-      if (url.pathname === '/version') {
-        res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('4.2.2');
-        return;
-      }
-      if (url.pathname === '/v4/stats') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            players: 0,
-            playingPlayers: 0,
-            uptime: 12000,
-            memory: {
-              free: 128 * 1024 * 1024,
-              used: 96 * 1024 * 1024,
-              allocated: 224 * 1024 * 1024,
-              reservable: 512 * 1024 * 1024,
-            },
-            cpu: { cores: 8, systemLoad: 0.12, lavalinkLoad: 0.02 },
-          }),
-        );
-        return;
-      }
-      if (url.pathname === '/v4/loadtracks') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            loadType: 'search',
-            data: [
-              {
-                encoded: 'mock-encoded-1',
-                info: {
-                  identifier: 'dQw4w9WgXcQ',
-                  isSeekable: true,
-                  author: 'Rick Astley',
-                  length: 213000,
-                  isStream: false,
-                  position: 0,
-                  title: 'Never Gonna Give You Up',
-                  uri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-                  artworkUrl: null,
-                  isrc: null,
-                  sourceName: 'youtube',
-                },
-              },
-            ],
-          }),
-        );
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-
-    await new Promise<void>((resolve) => {
-      mockLavalinkServer.listen(0, '127.0.0.1', () => resolve());
-    });
-    mockLavalinkPort = (mockLavalinkServer.address() as AddressInfo).port;
-
-    // 2. Mock upstream HTTP server supporting 206 Range + mid-stream 403 & ECONNRESET
+    // Mock upstream HTTP server supporting 206 Range + mid-stream 403 & ECONNRESET
     upstreamServer = http.createServer((req, res) => {
       const reqUrl = req.url || '/';
       const rangeHeader = req.headers.range;
@@ -162,16 +93,14 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     const upAddr = upstreamServer.address() as AddressInfo;
     upstreamBaseUrl = `http://127.0.0.1:${upAddr.port}`;
 
-    // 3. Start Fastify bridge server on ephemeral port with in-memory SQLite
+    // Start Fastify bridge server on ephemeral port with in-memory SQLite
     const config = loadConfig({
       dbPath: ':memory:',
       musicDir: tempDir,
+      userDataDir: tempDir,
       bridgeHost: '127.0.0.1',
       bridgePort: 0,
       bridgeToken: TEST_BRIDGE_TOKEN,
-      lavalinkHost: '127.0.0.1',
-      lavalinkPort: mockLavalinkPort,
-      lavalinkPassword: TEST_LAVALINK_PWD,
     });
 
     dbClient = createDbClient(':memory:');
@@ -184,18 +113,24 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     const settingsRepo = new SettingsRepository(dbClient);
     const cacheRepo = new CacheRepository(dbClient);
 
-    localMusicService = new LocalMusicService(tempDir, 'local');
+    localMusicService = new LocalMusicService(tempDir);
     await localMusicService.rescan();
     const lyricsService = new LyricsService(cacheRepo);
 
-    lavalinkClient = new LavalinkRestClient(config);
-    await lavalinkClient.checkHealth();
-    await lavalinkClient.refreshStats();
+    audioSourceService = new AudioSourceService({
+      userDataDir: tempDir,
+      resourcesDir: config.resourcesDir,
+      repoRoot: config.repoRoot,
+      dbClient,
+      settingsRepo,
+      localMusicService,
+    });
+
     const filterManager = new KaijinFilterManager(settingsRepo, eqRepo);
 
     controller = new PlayerController({
       config,
-      lavalink: lavalinkClient,
+      audioSourceService,
       filterManager,
       historyRepo,
       favoritesRepo,
@@ -211,6 +146,7 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     bridgeServer = new KaijinBridgeServer({
       config,
       controller,
+      audioSourceService,
       historyRepo,
       favoritesRepo,
       playlistsRepo,
@@ -222,30 +158,88 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     });
 
     const { host, port } = await bridgeServer.start();
+    audioSourceService.setProxyPort(port);
     bridgeBaseUrl = `http://${host}:${port}`;
   });
 
   after(async () => {
+    audioSourceService.shutdown();
     controller.shutdown();
-    lavalinkClient.stop();
     await bridgeServer.close();
     dbClient.close();
     await new Promise<void>((resolve) => upstreamServer.close(() => resolve()));
-    await new Promise<void>((resolve) => mockLavalinkServer.close(() => resolve()));
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('connects to standalone Lavalink v4 REST and resolves tracks + JVM stats', async () => {
-    assert.equal(lavalinkClient.isConnected(), true);
-    assert.equal(lavalinkClient.getVersionString(), '4.2.2');
-    const stats = lavalinkClient.getStats();
-    assert.ok(stats);
-    assert.equal(stats.memory.used, 96 * 1024 * 1024);
+  it('exposes AudioEngineStatus on /api/health and /api/sources/status with zero legacy external-server fields', async () => {
+    const healthRes = await fetch(`${bridgeBaseUrl}/api/health`, {
+      headers: { 'X-Kaijin-Token': TEST_BRIDGE_TOKEN },
+    });
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(health.ok, true);
+    assert.equal(health.service, 'kaijin');
+    assert.equal(health.authenticated, true);
+    assert.equal('lavalinkConnected' in health, false);
+    assert.ok(health.audioEngine && typeof health.audioEngine === 'object');
 
-    const result = await lavalinkClient.search('never gonna give you up', 'soundcloud');
-    assert.equal(result.loadType, 'search');
-    assert.equal(result.tracks.length, 1);
-    assert.equal(result.tracks[0]?.identifier, 'dQw4w9WgXcQ');
+    const statusRes = await fetch(`${bridgeBaseUrl}/api/sources/status`, {
+      headers: { 'X-Kaijin-Token': TEST_BRIDGE_TOKEN },
+    });
+    assert.equal(statusRes.status, 200);
+    const engineStatus = (await statusRes.json()) as {
+      primaryEngine: string;
+      proxyPort: number | null;
+      spotifyMode: string;
+      activeYtDlpProcesses: number;
+    };
+    assert.equal(engineStatus.primaryEngine, 'youtubei');
+    assert.ok(engineStatus.proxyPort && engineStatus.proxyPort > 0);
+    assert.equal(engineStatus.spotifyMode, 'public');
+    assert.equal(engineStatus.activeYtDlpProcesses, 0);
+  });
+
+  it('stores optional Spotify credentials locally without ever returning the secret', async () => {
+    const saveRes = await fetch(`${bridgeBaseUrl}/api/sources/spotify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Kaijin-Token': TEST_BRIDGE_TOKEN,
+      },
+      body: JSON.stringify({
+        clientId: 'test_spotify_client_id_1234',
+        clientSecret: 'super_secret_do_not_leak_9876',
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const savedBody = await saveRes.text();
+    assert.equal(savedBody.includes('super_secret_do_not_leak_9876'), false);
+    const parsed = JSON.parse(savedBody) as { configured: boolean; mode: string; clientIdPreview: string | null };
+    assert.equal(parsed.configured, true);
+    assert.equal(parsed.mode, 'oauth');
+    assert.ok(parsed.clientIdPreview?.startsWith('test'));
+
+    const settingsRes = await fetch(`${bridgeBaseUrl}/api/settings`, {
+      headers: { 'X-Kaijin-Token': TEST_BRIDGE_TOKEN },
+    });
+    assert.equal(settingsRes.status, 200);
+    const settingsText = await settingsRes.text();
+    assert.equal(settingsText.includes('super_secret_do_not_leak_9876'), false);
+    const settings = JSON.parse(settingsText) as { spotifyConfigured: boolean };
+    assert.equal(settings.spotifyConfigured, true);
+
+    const clearRes = await fetch(`${bridgeBaseUrl}/api/sources/spotify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Kaijin-Token': TEST_BRIDGE_TOKEN,
+      },
+      body: JSON.stringify({ clear: true }),
+    });
+    assert.equal(clearRes.status, 200);
+    const cleared = (await clearRes.json()) as { configured: boolean; mode: string };
+    assert.equal(cleared.configured, false);
+    assert.equal(cleared.mode, 'public');
   });
 
   it('exposes Range in CORS allowedHeaders and audio metadata headers in exposedHeaders', async () => {
@@ -362,7 +356,7 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     assert.equal(localMeta.contentLength, 1024);
   });
 
-  it('records POST /api/diagnostics/client-event and exposes Lavalink memory in GET /api/diagnostics', async () => {
+  it('records POST /api/diagnostics/client-event and exposes audioEngine in GET /api/diagnostics', async () => {
     const marker = `decode-fallback-marker-${Date.now()}`;
     const postRes = await fetch(`${bridgeBaseUrl}/api/diagnostics/client-event`, {
       method: 'POST',
@@ -379,7 +373,7 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
         codec: 'Opus 48kHz',
         sampleRate: 48000,
         positionMs: 12345,
-        trackId: 'dQw4w9WgXcQ',
+        trackId: 'yt:dQw4w9WgXcQ',
         attempt: 1,
       }),
     });
@@ -390,12 +384,11 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
     });
     assert.equal(diagRes.status, 200);
     const snapshot = (await diagRes.json()) as {
-      lavalinkConnected: boolean;
-      lavalinkMemoryUsedMb: number | null;
+      audioEngine: { primaryEngine: string; activeYtDlpProcesses: number };
       recentLogs: Array<{ scope: string; level: string; message: string }>;
     };
-    assert.equal(snapshot.lavalinkConnected, true);
-    assert.equal(snapshot.lavalinkMemoryUsedMb, 96);
+    assert.equal(snapshot.audioEngine.primaryEngine, 'youtubei');
+    assert.equal('lavalinkConnected' in snapshot, false);
     const found = snapshot.recentLogs.find(
       (entry) =>
         entry.scope === 'client:audio-pipeline' &&
@@ -403,5 +396,25 @@ describe('Audio Pipeline & Standalone Lavalink REST', () => {
         entry.message.includes(marker),
     );
     assert.ok(found);
+  });
+
+  it('boots createKaijinRuntime in-process on ephemeral bridgePort: 0 and stops cleanly', async () => {
+    const rtTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kaijin-rt-ephemeral-'));
+    const runtime = createKaijinRuntime({
+      dbPath: ':memory:',
+      userDataDir: rtTmp,
+      musicDir: rtTmp,
+      bridgePort: 0,
+      bridgeToken: TEST_BRIDGE_TOKEN,
+    });
+    try {
+      const addr = await runtime.start();
+      assert.equal(addr.host, '127.0.0.1');
+      assert.ok(addr.port > 0);
+      assert.equal(runtime.audioSourceService.getStatus().proxyPort, addr.port);
+    } finally {
+      await runtime.stop();
+      fs.rmSync(rtTmp, { recursive: true, force: true });
+    }
   });
 });
