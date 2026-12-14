@@ -22,6 +22,7 @@
     "dist": "tsx scripts/dist.ts",
     "build": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run build && npm --workspace=@kaijin-re-zero/re-zero run build",
     "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run typecheck && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
+    "test": "tsx scripts/run-tests.ts",
     "stress": "tsx scripts/stress-test.ts"
   },
   "devDependencies": {

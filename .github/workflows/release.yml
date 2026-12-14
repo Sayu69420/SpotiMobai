@@ -36,7 +36,7 @@ jobs:
       - name: Type-check & run unit tests
         run: |
           npm run typecheck
-          node --import tsx --test apps/kaijin/tests/*.test.ts apps/re-zero/tests/*.test.ts
+          npm test
 
       - name: Build Windows NSIS Installer & Portable .exe
         env:
