@@ -255,6 +255,8 @@ interface PlayerStoreState {
 }
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
+  let pendingSeekLock: { targetMs: number; expiresAt: number } | null = null;
+
   const pushSyncToBridge = (player: PlayerState, queue: QueueState, force = false) => {
     if (!socketClient.isConnected()) return;
     const now = Date.now();
@@ -451,6 +453,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
   const startLocalTrack = async (track: Track, nextUpcoming: Track[], nextPrevious: Track[]) => {
     const sessionId = ++localSessionId;
+    pendingSeekLock = null;
     prebufferedTarget = null;
     pendingAutoplayFetch = null;
     lastLocalErrorAt = 0;
@@ -722,6 +725,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   // Wire LocalAudioEngine callbacks once
   localAudioEngine.setCallbacks({
     onTimeUpdate: (positionMs, durationMs) => {
+      if (pendingSeekLock) {
+        const now = Date.now();
+        if (now >= pendingSeekLock.expiresAt || Math.abs(positionMs - pendingSeekLock.targetMs) <= 1500) {
+          pendingSeekLock = null;
+        } else {
+          // Ignore trailing pre-seek timeupdate events so the progress bar never snaps backwards
+          return;
+        }
+      }
       const state = get();
       const nextMachine = transitionPlayerMachine(state.machine, {
         type: 'TIME_UPDATE',
@@ -925,6 +937,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (get().player.currentTrack) return;
 
         const sessionId = ++localSessionId;
+        pendingSeekLock = null;
         const track = withQueueItemId(saved.currentTrack);
         const upcoming = saved.upcoming.map(withQueueItemId);
         const previous = saved.previous.map(withQueueItemId);
@@ -1138,6 +1151,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     stopPlayback: async () => {
       ++localSessionId;
+      pendingSeekLock = null;
       prebufferedTarget = null;
       cancelPendingQueuePreResolve();
       localAudioEngine.stop();
@@ -1183,6 +1197,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     seekTo: async (positionMs) => {
       const clamped = Math.max(0, Math.round(positionMs));
+      pendingSeekLock = { targetMs: clamped, expiresAt: Date.now() + 450 };
       listeningTracker.onSeek();
       localAudioEngine.seek(clamped);
       set({ isScrubbing: false, displayPositionMs: clamped, scrubPositionMs: clamped });

@@ -42,8 +42,8 @@ const CLIENT_USER_AGENTS: Record<string, string> = {
 };
 
 const STREAM_CLIENT_ORDER: readonly Types.InnerTubeClient[] = [
-  'ANDROID_VR',
   'VISIONOS',
+  'ANDROID_VR',
   'IOS',
   'ANDROID',
   'TV_EMBEDDED',

@@ -141,4 +141,47 @@ describe('MediaCacheService & /api/cache routes', () => {
     assert.equal(lruCache.getAudioEntry('track-old::opus'), null, 'oldest entry should be evicted');
     assert.ok(lruCache.getAudioEntry('track-new::opus'), 'newest entry should be retained');
   });
+
+  it('serves hot in-memory audio buffers with X-Cache-Tier: RAM and clears them on clearAll()', async () => {
+    const hotDir = path.join(tmpDir, 'hot-ram-cache');
+    const hotCache = new MediaCacheService(hotDir);
+    const uri = 'https://www.youtube.com/watch?v=hotRamTest1';
+    const cacheKey = `${uri}::opus`;
+    const payload = Buffer.alloc(32 * 1024, 0x5a);
+
+    await hotCache.putAudioBuffer(cacheKey, payload, {
+      contentType: 'audio/webm',
+      codec: 'Opus 48kHz',
+      bitrateKbps: 160,
+      sampleRate: 48000,
+      track: { identifier: 'yt:hotRamTest1', title: 'Hot RAM Track', uri, source: 'ytmusic' },
+    });
+
+    const ramHit = hotCache.getHotAudioBuffer(cacheKey);
+    assert.ok(ramHit);
+    assert.equal(ramHit.buffer.byteLength, payload.byteLength);
+
+    const app = Fastify({ logger: false });
+    const audioSource = new AudioSourceService({ localMusicService: localMusic });
+    registerAudioStreamRoutes(app, {
+      localMusicService: localMusic,
+      audioSourceService: audioSource,
+      mediaCacheService: hotCache,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/audio/stream?uri=${encodeURIComponent(uri)}&prefer=opus`,
+      headers: { range: 'bytes=1024-2047' },
+    });
+    assert.equal(res.statusCode, 206);
+    assert.equal(res.headers['x-cache'], 'HIT');
+    assert.equal(res.headers['x-cache-tier'], 'RAM');
+    assert.equal(res.headers['content-range'], `bytes 1024-2047/${payload.byteLength}`);
+    assert.equal(res.rawPayload.byteLength, 1024);
+
+    await hotCache.clearAll();
+    assert.equal(hotCache.getHotAudioBuffer(cacheKey), null);
+    await app.close();
+  });
 });

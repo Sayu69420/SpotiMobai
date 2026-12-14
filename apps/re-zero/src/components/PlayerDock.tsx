@@ -99,6 +99,17 @@ export const PlayerDock: React.FC = () => {
   const [hoverInfo, setHoverInfo] = useState<{ xPx: number; timeMs: number } | null>(null);
   const [heartBurstKey, setHeartBurstKey] = useState(0);
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);
+  const [seekSnapInstant, setSeekSnapInstant] = useState(false);
+  const seekSnapTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (seekSnapTimerRef.current !== null) {
+        window.clearTimeout(seekSnapTimerRef.current);
+        seekSnapTimerRef.current = null;
+      }
+    };
+  }, []);
 
   volumeRef.current = player.volume;
   if (!volumeDraggingRef.current && player.volume > 0) {
@@ -217,6 +228,14 @@ export const PlayerDock: React.FC = () => {
     if (commit) {
       const computed = computeFromClientX(e.clientX);
       if (computed) {
+        setSeekSnapInstant(true);
+        if (seekSnapTimerRef.current !== null) {
+          window.clearTimeout(seekSnapTimerRef.current);
+        }
+        seekSnapTimerRef.current = window.setTimeout(() => {
+          seekSnapTimerRef.current = null;
+          setSeekSnapInstant(false);
+        }, 160);
         void seekTo(computed.timeMs);
       } else {
         setScrubbing(false);
@@ -400,7 +419,7 @@ export const PlayerDock: React.FC = () => {
             <>
               <div
                 className={`absolute inset-0 w-full origin-left will-change-transform motion-reduce:transition-none ${
-                  isScrubbing ? 'transition-none' : 'transition-transform duration-200 ease-linear'
+                  isScrubbing || seekSnapInstant ? 'transition-none' : 'transition-transform duration-200 ease-linear'
                 }`}
                 style={{
                   transform: `scaleX(${track.isStream ? 1 : progressRatio})`,
@@ -416,7 +435,7 @@ export const PlayerDock: React.FC = () => {
               {!track.isStream && progressRatio > 0.002 && progressRatio < 0.998 && (
                 <div
                   className={`absolute inset-0 will-change-transform motion-reduce:transition-none ${
-                    isScrubbing ? 'transition-none' : 'transition-transform duration-200 ease-linear'
+                    isScrubbing || seekSnapInstant ? 'transition-none' : 'transition-transform duration-200 ease-linear'
                   }`}
                   style={{
                     transform: `translate3d(${progressRatio * 100}%, 0, 0)`,
