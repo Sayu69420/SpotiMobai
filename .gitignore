@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+dist-electron/
+dist-backend/
+release/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Runtime data, backups, caches, locks & secrets
+data/
+
+# Local Lavalink runtime downloads, bundled JRE, plugins & logs
+infra/lavalink/.bin/
+infra/lavalink/jre/
+infra/lavalink/plugins/
+infra/lavalink/logs/
+*.pid
+
+# Local audio library (keep .gitkeep)
+music/*
+!music/.gitkeep
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

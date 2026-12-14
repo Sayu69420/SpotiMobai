@@ -1,0 +1,120 @@
+server:
+  port: ${LAVALINK_PORT:2333}
+  address: ${LAVALINK_HOST:127.0.0.1}
+
+lavalink:
+  plugins:
+    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
+      snapshot: false
+    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
+      snapshot: false
+  server:
+    password: "${LAVALINK_PASSWORD}"
+    sources:
+      youtube: false
+      bandcamp: true
+      soundcloud: true
+      twitch: true
+      vimeo: true
+      http: true
+      local: true
+    filters:
+      volume: true
+      equalizer: true
+      karaoke: true
+      timescale: true
+      tremolo: true
+      vibrato: true
+      distortion: true
+      rotation: true
+      channelMix: true
+      lowPass: true
+    bufferDurationMs: 1200
+    frameBufferDurationMs: 10000
+    opusEncodingQuality: 10
+    resamplingQuality: HIGH
+    trackStuckThresholdMs: 15000
+    useSeekGhosting: true
+    youtubePlaylistLoadLimit: 6
+    playerUpdateInterval: 2
+    youtubeSearchEnabled: false
+    soundcloudSearchEnabled: true
+
+plugins:
+  youtube:
+    enabled: ${YOUTUBE_PLUGIN_ENABLED:false}
+    allowSearch: true
+    allowDirectVideoIds: true
+    allowDirectPlaylistIds: true
+    clients:
+      - MUSIC
+      - ANDROID_VR
+      - IOS
+      - MWEB
+      - TVHTML5_SIMPLY
+      - WEBEMBEDDED
+      - WEB
+  lavasrc:
+    providers:
+      - "ytsearch:\"%ISRC%\""
+      - "ytsearch:%QUERY%"
+    sources:
+      spotify: ${LAVASRC_SPOTIFY_ENABLED:false}
+      applemusic: false
+      deezer: false
+      youtube: false
+      ytdlp: ${LAVASRC_YTDLP_ENABLED:true}
+    ytdlp:
+      path: "${YTDLP_PATH:yt-dlp}"
+      searchLimit: 10
+      mixPlaylistLoadLimit: 25
+      playlistLoadLimit: 200
+      customLoadArgs:
+        - "-q"
+        - "--no-warnings"
+        - "--force-ipv4"
+        - "--extractor-retries"
+        - "3"
+        - "--retries"
+        - "3"
+        - "--socket-timeout"
+        - "15"
+        - "--flat-playlist"
+        - "--skip-download"
+        - "-J"
+      customPlaybackArgs:
+        - "-q"
+        - "--no-warnings"
+        - "--force-ipv4"
+        - "--extractor-retries"
+        - "3"
+        - "--retries"
+        - "3"
+        - "--socket-timeout"
+        - "15"
+        - "--extractor-args"
+        - "youtube:player_client=visionos,android_sdkless"
+        - "-f"
+        - "bestaudio[acodec=opus][ext=webm]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio"
+        - "--audio-quality"
+        - "0"
+        - "-J"
+    spotify:
+      clientId: "${SPOTIFY_CLIENT_ID:}"
+      clientSecret: "${SPOTIFY_CLIENT_SECRET:}"
+      countryCode: "US"
+      playlistLoadLimit: 6
+      albumLoadLimit: 6
+
+metrics:
+  prometheus:
+    enabled: false
+
+logging:
+  file:
+    path: ./logs/
+  level:
+    root: INFO
+    lavalink: INFO
+    dev.lavalink.youtube: INFO
+    com.github.topi314.lavasrc: INFO

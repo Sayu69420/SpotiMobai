@@ -1,0 +1,55 @@
+name: Release Windows Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Setup Eclipse Temurin JDK 21 (for jlink JRE build)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download pinned Lavalink & build minimal JRE 21
+        run: npm run setup
+
+      - name: Type-check & run unit tests
+        run: |
+          npm run typecheck
+          node --import tsx --test apps/kaijin/tests/*.test.ts apps/re-zero/tests/*.test.ts
+
+      - name: Build Windows NSIS Installer & Portable .exe
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: npm run dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body_path: CHANGELOG.md
+          files: |
+            dist/Spotibai-*-x64.exe
+            dist/Spotibai-Portable-*.exe
+            dist/SHA256SUMS.txt

@@ -1,0 +1,173 @@
+import { z } from 'zod';
+import { MAX_VOLUME, MIN_VOLUME } from '../constants.js';
+
+export const LavalinkModeSchema = z.enum(['docker', 'local']);
+export type LavalinkMode = z.infer<typeof LavalinkModeSchema>;
+
+export const LavalinkStatusStateSchema = z.enum([
+  'starting',
+  'connecting',
+  'connected',
+  'retrying',
+  'failed',
+]);
+export type LavalinkStatusState = z.infer<typeof LavalinkStatusStateSchema>;
+
+export const ThemeModeSchema = z.enum(['light', 'dark', 'glass-light', 'glass-dark']);
+export type ThemeMode = z.infer<typeof ThemeModeSchema>;
+
+export const TexturePresetSchema = z.enum([
+  'none',
+  'film-grain',
+  'paper',
+  'brushed-metal',
+  'frosted-glass',
+  'noise-gradient',
+  'fabric',
+  'topographic',
+]);
+export type TexturePreset = z.infer<typeof TexturePresetSchema>;
+
+export const ExtractedPaletteSchema = z.object({
+  accent: z.string(),
+  accentStrong: z.string(),
+  surfaceTint: z.string(),
+  textPrimary: z.string(),
+  textMuted: z.string(),
+  contrastRatio: z.number().nonnegative(),
+  isDark: z.boolean(),
+});
+export type ExtractedPalette = z.infer<typeof ExtractedPaletteSchema>;
+
+export const CustomBackgroundConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  imageFileName: z.string().nullable().default(null),
+  positionX: z.number().min(0).max(100).default(50),
+  positionY: z.number().min(0).max(100).default(50),
+  zoom: z.number().min(100).max(200).default(100),
+  blurPx: z.number().min(0).max(32).default(0),
+  dimPercent: z.number().min(0).max(85).default(35),
+  autoColorSync: z.boolean().default(true),
+  accentOverride: z.string().nullable().default(null),
+  surfaceOverride: z.string().nullable().default(null),
+  textOverride: z.string().nullable().default(null),
+  extractedPalette: ExtractedPaletteSchema.nullable().default(null),
+});
+export type CustomBackgroundConfig = z.infer<typeof CustomBackgroundConfigSchema>;
+
+export const LoudnessModeSchema = z.enum(['quiet', 'normal', 'loud']);
+export type LoudnessMode = z.infer<typeof LoudnessModeSchema>;
+
+export const DoubleClickTrackActionSchema = z.enum(['play', 'queue']);
+export type DoubleClickTrackAction = z.infer<typeof DoubleClickTrackActionSchema>;
+
+export const StartupPlaybackContextSchema = z.enum(['resume', 'empty']);
+export type StartupPlaybackContext = z.infer<typeof StartupPlaybackContextSchema>;
+
+export const CacheMaxSizeGbSchema = z.union([
+  z.literal(1),
+  z.literal(3),
+  z.literal(10),
+  z.null(),
+]);
+export type CacheMaxSizeGb = z.infer<typeof CacheMaxSizeGbSchema>;
+
+export const SpeedFxPrefsSchema = z.object({
+  speed: z.number().min(0.5).max(2.0).default(1.0),
+  pitchSemitones: z.number().min(-12).max(12).default(0),
+  linkSpeedToPitch: z.boolean().default(false),
+  keepAcrossTracks: z.boolean().default(true),
+  reverbEnabled: z.boolean().default(false),
+});
+export type SpeedFxPrefs = z.infer<typeof SpeedFxPrefsSchema>;
+
+export const HotkeysConfigSchema = z.object({
+  playPause: z.string().default('MediaPlayPause'),
+  next: z.string().default('MediaNextTrack'),
+  previous: z.string().default('MediaPreviousTrack'),
+  stop: z.string().default('MediaStop'),
+  miniPlayer: z.string().default('CommandOrControl+Shift+M'),
+});
+export type HotkeysConfig = z.infer<typeof HotkeysConfigSchema>;
+
+export const BridgeSettingsSchema = z.object({
+  bridgePort: z.number().int().positive(),
+  musicDir: z.string(),
+  defaultVolume: z.number().int().min(MIN_VOLUME).max(MAX_VOLUME),
+  lavalinkConnected: z.boolean(),
+  lavalinkPort: z.number().int().positive().optional(),
+  lavalinkMode: LavalinkModeSchema,
+  loudnessNormalization: z.boolean().default(false),
+  loudnessMode: LoudnessModeSchema.default('normal'),
+  smoothVolumeRamp: z.boolean().default(true),
+  lanRemoteEnabled: z.boolean().default(false),
+});
+export type BridgeSettings = z.infer<typeof BridgeSettingsSchema>;
+
+export const DesktopPreferencesSchema = z.object({
+  bridgeUrl: z.url(),
+  bridgeToken: z.string(),
+  theme: ThemeModeSchema,
+  windowOpacity: z.number().int().min(55).max(100).default(88),
+  blurIntensity: z.number().int().min(8).max(32).default(20),
+  dynamicTintEnabled: z.boolean().default(true),
+  dynamicTintIntensity: z.number().int().min(0).max(100).default(65),
+  texturePreset: TexturePresetSchema.default('none'),
+  textureIntensity: z.number().int().min(0).max(100).default(35),
+  customBackground: CustomBackgroundConfigSchema.default({
+    enabled: false,
+    imageFileName: null,
+    positionX: 50,
+    positionY: 50,
+    zoom: 100,
+    blurPx: 0,
+    dimPercent: 35,
+    autoColorSync: true,
+    accentOverride: null,
+    surfaceOverride: null,
+    textOverride: null,
+    extractedPalette: null,
+  }),
+  performanceMode: z.boolean().default(false),
+  minimizeToTray: z.boolean().default(true),
+  startMinimized: z.boolean().default(false),
+  keepBackendRunning: z.boolean().default(false),
+  crossfadeEnabled: z.boolean().default(false),
+  crossfadeDurationSec: z.number().int().min(0).max(12).default(4),
+  audioOutputDeviceId: z.string().default('default'),
+  loudnessNormalization: z.boolean().default(false),
+  loudnessMode: LoudnessModeSchema.default('normal'),
+  autoplayEnabled: z.boolean().default(true),
+  doubleClickAction: DoubleClickTrackActionSchema.default('play'),
+  startupPlaybackContext: StartupPlaybackContextSchema.default('resume'),
+  pauseOnDeviceChange: z.boolean().default(false),
+  autoGamingMode: z.boolean().default(true),
+  maxCacheSizeGb: CacheMaxSizeGbSchema.default(3),
+  showCachedInLibrary: z.boolean().default(false),
+  speedFx: SpeedFxPrefsSchema.default({
+    speed: 1.0,
+    pitchSemitones: 0,
+    linkSpeedToPitch: false,
+    keepAcrossTracks: true,
+    reverbEnabled: false,
+  }),
+  globalMediaKeysEnabled: z.boolean().default(true),
+  hotkeys: HotkeysConfigSchema.default({
+    playPause: 'MediaPlayPause',
+    next: 'MediaNextTrack',
+    previous: 'MediaPreviousTrack',
+    stop: 'MediaStop',
+    miniPlayer: 'CommandOrControl+Shift+M',
+  }),
+});
+export type DesktopPreferences = z.infer<typeof DesktopPreferencesSchema>;
+
+export const HealthStatusSchema = z.object({
+  ok: z.boolean(),
+  service: z.literal('kaijin'),
+  version: z.string(),
+  lavalinkConnected: z.boolean(),
+  lavalinkStatus: LavalinkStatusStateSchema.optional(),
+  authenticated: z.boolean(),
+});
+export type HealthStatus = z.infer<typeof HealthStatusSchema>;

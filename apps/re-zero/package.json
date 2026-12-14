@@ -1,0 +1,47 @@
+{
+  "name": "@kaijin-re-zero/re-zero",
+  "productName": "Spotibai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Spotibai — Minimalist Windows desktop music client for Kaijin",
+  "author": "Kaijin & Spotibai",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev:renderer": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && node --input-type=module -e \"import { spawn } from 'node:child_process'; import electron from 'electron'; const child = spawn(String(electron), ['.'], { stdio: 'inherit', env: { ...process.env, VITE_DEV_SERVER_URL: 'http://127.0.0.1:5173' } }); child.on('exit', (code) => process.exit(code ?? 0));\"",
+    "dev": "concurrently -k -n vite,electron -c cyan,magenta \"npm run dev:renderer\" \"npm run dev:electron\"",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json --noEmit && esbuild electron/main.ts electron/preload.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outdir=dist-electron --out-extension:.js=.cjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "dist:win": "electron-builder --win --config electron-builder.yml",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit"
+  },
+  "devDependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@kaijin-re-zero/shared": "*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "socket.io-client": "^4.8.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "wait-on": "^9.5.1",
+    "zustand": "^5.1.0"
+  },
+  "dependencies": {
+    "framer-motion": "^15.0.2"
+  }
+}
