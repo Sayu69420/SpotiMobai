@@ -50,6 +50,12 @@ function findJdk21Jlink(): string | null {
     if (fs.existsSync(candidate)) return candidate;
   }
 
+  const javaHome = process.env.JAVA_HOME?.trim();
+  if (javaHome) {
+    const candidate = path.join(javaHome, 'bin', exe);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
   if (process.platform === 'win32') {
     const vendorRoots = [
       'C:\\Program Files\\Eclipse Adoptium',
@@ -75,12 +81,6 @@ function findJdk21Jlink(): string | null {
         // Ignore unreadable vendor directories
       }
     }
-  }
-
-  const javaHome = process.env.JAVA_HOME?.trim();
-  if (javaHome) {
-    const candidate = path.join(javaHome, 'bin', exe);
-    if (fs.existsSync(candidate)) return candidate;
   }
 
   const probe = spawnSync(exe, ['--version'], { stdio: 'ignore', windowsHide: true });

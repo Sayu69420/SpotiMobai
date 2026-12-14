@@ -3,13 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import dotenv from 'dotenv';
-import {
-  DEFAULT_BRIDGE_HOST,
-  DEFAULT_BRIDGE_PORT,
-  DEFAULT_VOLUME,
-} from '@kaijin-re-zero/shared';
 import {
   BUNDLED_JRE_JAVA,
   LAVALINK_JAR_PATH,
@@ -18,6 +12,12 @@ import {
   loadOrCreateLavalinkPassword,
   resolveBundledJavaBinary,
 } from '../infra/lavalink/run-local.js';
+import { buildMinimalJre } from './build-jre.js';
+
+// Inline defaults so `npm run setup` works on a fresh clone before `packages/shared` is built
+const DEFAULT_BRIDGE_HOST = '127.0.0.1';
+const DEFAULT_BRIDGE_PORT = 4789;
+const DEFAULT_VOLUME = 80;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,16 +139,7 @@ async function main(): Promise<void> {
   // 2. Ensure bundled minimal JRE 21
   if (!fs.existsSync(BUNDLED_JRE_JAVA)) {
     console.log('[setup] Building minimal bundled JRE 21 via scripts/build-jre.ts...');
-    const res = spawnSync(
-      process.platform === 'win32' ? 'cmd.exe' : 'npx',
-      process.platform === 'win32'
-        ? ['/d', '/s', '/c', 'npx.cmd', 'tsx', 'scripts/build-jre.ts']
-        : ['tsx', 'scripts/build-jre.ts'],
-      { cwd: REPO_ROOT, stdio: 'inherit' },
-    );
-    if (res.status !== 0) {
-      throw new Error(`Bundled JRE build failed with exit code ${res.status ?? 1}`);
-    }
+    await buildMinimalJre();
   } else {
     const info = resolveBundledJavaBinary();
     console.log(`[setup] Bundled JRE ready: ${info.binary} (${info.versionLine})`);
