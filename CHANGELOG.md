@@ -2,6 +2,16 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.6-android / PC] - 2026-12-16
+
+### CPU Optimization Pass (remaining items)
+- **Palette extraction in a Web Worker:** image decode and k-means run off the UI thread, with a main-thread fallback.
+- **Long lists virtualized:** search results, local files, Liked Songs, cached songs, artist tracks and queue history render only the visible rows.
+- **Smooth-scroll hooks on the shared scheduler:** EQ rulers and home carousels no longer own private animation loops.
+- Bench seek scenario now targets the real seek slider.
+
+---
+
 ## [2.0.5-android / PC] - 2026-12-16
 
 ### CPU Optimization Pass (full)
