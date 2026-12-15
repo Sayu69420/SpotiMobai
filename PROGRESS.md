@@ -62,7 +62,28 @@ type plus renderer long tasks over 50 ms.
 - Removed the 250 ms position-tick interval in `App.tsx` (the store function was a no-op);
   position updates already come from the audio element's `timeupdate` event.
 
-### 7. Android native proxy range support — verified
+### 7. Palette extraction moved to a Web Worker — fixed
+- New `apps/re-zero/src/workers/paletteWorker.ts` decodes the image with
+  `createImageBitmap` and runs k-means on an `OffscreenCanvas` inside a worker.
+- `extractPaletteFromDataUrl` uses one shared worker and falls back to the old
+  main-thread canvas path when workers or `OffscreenCanvas` are unavailable.
+- The worker chunk is emitted by Vite (`paletteWorker-*.js`, 3.4 kB).
+
+### 8. Long lists virtualized — fixed
+- New `apps/re-zero/src/components/VirtualList.tsx`: renders only rows near the
+  visible area of the nearest scrolling parent, with overscan and a plain-list
+  fallback under 40 rows.
+- Applied to search results, local-file results, Liked Songs, cached songs,
+  artist tracks and the queue's previous-track list.
+- Drag-and-drop lists (queue upcoming, playlist editor) stay plain because every
+  drag target must exist in the DOM.
+
+### 9. Smooth-scroll hooks use the shared scheduler — fixed
+- `useSmoothWheelControl` (EQ band rulers) and `useSmoothHorizontalScroll`
+  (home carousels) no longer own private rAF loops. They subscribe to
+  `animationScheduler` and unsubscribe on settle, unmount, hide or Low-Power Mode.
+
+### 10. Android native proxy range support — verified
 - `StreamProxyServer` answers byte ranges with `206 Partial Content`, `Accept-Ranges: bytes`,
   `Content-Length` and `Content-Range` for HLS, file and `content://` local-music streams.
   Each seek is one range request; the previous upstream connection is closed on client end.
@@ -82,11 +103,9 @@ type plus renderer long tasks over 50 ms.
 
 - Record before/after numbers with `npm run cpu-bench` on the reference machine and add the
   machine specs (CPU, RAM, GPU, refresh rate, Windows version) to this file.
-- Virtualize very long lists (search results, playlists, queue, artist tracks).
-- Move palette extraction to a Worker (currently on the main renderer thread).
 - Pre-blur static background surfaces where possible; blur remains on glass themes when
   Efficiency Mode is off.
-- `useSmoothWheelControl` and `useSmoothHorizontalScroll` still use short-lived private rAF
-  loops (inertial only); move them to the shared scheduler if profiling shows cost.
+- Virtualize the drag-and-drop lists (queue upcoming, playlist editor) with a drag-aware
+  windowing strategy.
 - Track a real "requests per drag" count from the proxy socket log for scenario 9; the bench
   script currently counts renderer resource entries for `/api/audio/stream`.

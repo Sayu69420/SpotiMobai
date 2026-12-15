@@ -10,6 +10,9 @@ All notable changes to **Spotibai** are documented in this file.
 - **EQ bypass:** the 15-band filter chain is bypassed when every band is flat and restored when any band changes.
 - **Battery IPC** in Electron main/preload; new `efficiencyMode` preference (default `off`).
 - Added `npm run cpu-bench` (Playwright + `app.getAppMetrics()`, 10 scenarios, per-process average/p95/peak) and updated `PROGRESS.md`.
+- **Palette extraction moved to a Web Worker** (image decode + k-means off the UI thread, with a main-thread fallback).
+- **Long lists virtualized** (search results, local files, Liked Songs, cached songs, artist tracks, queue history) with a new `VirtualList` component.
+- **Smooth-scroll hooks** (EQ rulers, home carousels) now run on the shared animation scheduler instead of private rAF loops.
 
 ---
 
