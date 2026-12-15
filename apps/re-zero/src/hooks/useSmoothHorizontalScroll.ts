@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useUiStore } from '../store/useUiStore.js';
+import { animationScheduler } from '@/lib/animationScheduler';
 
 /**
  * Pure exponential-decay lerp step for unit-testing inertial horizontal glide.
@@ -25,9 +26,10 @@ export function computeNextScrollStep(
 }
 
 /**
- * Damped inertial requestAnimationFrame horizontal scroll for desktop mousewheels
- * over horizontal carousels, while passing through native precision trackpad gestures
- * untouched. Automatically cancels rAF when idle, unmounted, or in Low-Power Mode.
+ * Damped inertial horizontal scroll for desktop mousewheels over horizontal
+ * carousels, while passing through native precision trackpad gestures untouched.
+ * Runs on the shared animation scheduler and stops when idle, unmounted, hidden
+ * or in Low-Power Mode.
  */
 export function useSmoothHorizontalScroll(
   ref: React.RefObject<HTMLDivElement | null>,
@@ -38,48 +40,22 @@ export function useSmoothHorizontalScroll(
 
   const targetRef = useRef<number>(0);
   const currentRef = useRef<number>(0);
-  const rafRef = useRef<number | null>(null);
-  const lastTimeRef = useRef<number>(0);
+  const unsubscribeRef = useRef<(() => void) | null>(null);
   const activeRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
+  const stopAnimation = useCallback(() => {
+    if (unsubscribeRef.current) {
+      unsubscribeRef.current();
+      unsubscribeRef.current = null;
+    }
+    activeRef.current = false;
+    if (ref.current) ref.current.style.willChange = '';
+  }, [ref]);
 
-    const stopAnimation = () => {
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      activeRef.current = false;
-      el.style.willChange = '';
-    };
-
-    const tick = (now: number) => {
-      if (!activeRef.current || lowPowerRef.current) {
-        stopAnimation();
-        return;
-      }
-
-      const dtMs = lastTimeRef.current > 0 ? now - lastTimeRef.current : 16.67;
-      lastTimeRef.current = now;
-
-      const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-      targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current));
-
-      const { next, done } = computeNextScrollStep(currentRef.current, targetRef.current, dtMs);
-      currentRef.current = next;
-      el.scrollLeft = next;
-
-      if (done) {
-        stopAnimation();
-        return;
-      }
-
-      rafRef.current = window.requestAnimationFrame(tick);
-    };
-
-    const startGlide = (deltaPx: number) => {
+  const startGlide = useCallback(
+    (deltaPx: number) => {
+      const el = ref.current;
+      if (!el) return;
       const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
       if (maxScroll <= 1) return;
 
@@ -91,16 +67,42 @@ export function useSmoothHorizontalScroll(
       if (!activeRef.current) {
         currentRef.current = el.scrollLeft;
         targetRef.current = el.scrollLeft;
-        lastTimeRef.current = 0;
         activeRef.current = true;
         el.style.willChange = 'scroll-position';
       }
 
       targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current + deltaPx));
-      if (rafRef.current === null) {
-        rafRef.current = window.requestAnimationFrame(tick);
+      if (unsubscribeRef.current === null) {
+        unsubscribeRef.current = animationScheduler.add((_now, dtMs) => {
+          const currentEl = ref.current;
+          if (!currentEl || !activeRef.current || lowPowerRef.current) {
+            stopAnimation();
+            return;
+          }
+
+          const currentMax = Math.max(0, currentEl.scrollWidth - currentEl.clientWidth);
+          targetRef.current = Math.max(0, Math.min(currentMax, targetRef.current));
+
+          const { next, done } = computeNextScrollStep(
+            currentRef.current,
+            targetRef.current,
+            dtMs > 0 ? dtMs : 16.67,
+          );
+          currentRef.current = next;
+          currentEl.scrollLeft = next;
+
+          if (done) {
+            stopAnimation();
+          }
+        });
       }
-    };
+    },
+    [ref, stopAnimation],
+  );
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 2) return;
@@ -143,60 +145,13 @@ export function useSmoothHorizontalScroll(
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [ref]);
+  }, [ref, startGlide, stopAnimation]);
 
   useEffect(() => {
-    if (isLowPowerMode && rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-      activeRef.current = false;
-      if (ref.current) ref.current.style.willChange = '';
+    if (isLowPowerMode && activeRef.current) {
+      stopAnimation();
     }
-  }, [isLowPowerMode, ref]);
+  }, [isLowPowerMode, stopAnimation]);
 
-  const glideBy = (deltaPx: number) => {
-    const el = ref.current;
-    if (!el) return;
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    if (maxScroll <= 1) return;
-
-    if (lowPowerRef.current) {
-      el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + deltaPx));
-      return;
-    }
-
-    if (!activeRef.current) {
-      currentRef.current = el.scrollLeft;
-      targetRef.current = el.scrollLeft;
-      lastTimeRef.current = 0;
-      activeRef.current = true;
-      el.style.willChange = 'scroll-position';
-    }
-    targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current + deltaPx));
-    if (rafRef.current === null) {
-      const step = (now: number) => {
-        if (!activeRef.current || lowPowerRef.current) {
-          rafRef.current = null;
-          activeRef.current = false;
-          el.style.willChange = '';
-          return;
-        }
-        const dtMs = lastTimeRef.current > 0 ? now - lastTimeRef.current : 16.67;
-        lastTimeRef.current = now;
-        const { next, done } = computeNextScrollStep(currentRef.current, targetRef.current, dtMs);
-        currentRef.current = next;
-        el.scrollLeft = next;
-        if (done) {
-          rafRef.current = null;
-          activeRef.current = false;
-          el.style.willChange = '';
-          return;
-        }
-        rafRef.current = window.requestAnimationFrame(step);
-      };
-      rafRef.current = window.requestAnimationFrame(step);
-    }
-  };
-
-  return { glideBy };
+  return { glideBy: startGlide };
 }
