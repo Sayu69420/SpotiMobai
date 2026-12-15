@@ -1,5 +1,5 @@
 import React from 'react';
-import SpotiMobaiLogo from '@/assets/SpotiMobai-logo.png';
+import SpotiMobaiLogo from '@/assets/spotibai-logo.png';
 
 interface BrandMarkProps {
   className?: string;
