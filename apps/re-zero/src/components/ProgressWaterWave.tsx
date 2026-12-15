@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { usePrefersReducedMotion } from '@/components/LiquidMorph';
+import { animationScheduler } from '@/lib/animationScheduler';
 import { localAudioEngine } from '@/lib/localAudioEngine';
 import { useUiStore } from '@/store/useUiStore';
 
@@ -53,15 +54,13 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
     let width = 0;
     let height = 0;
     let dpr = Math.min(2, window.devicePixelRatio || 1);
-    let rafId: number | null = null;
+    let unsubscribe: (() => void) | null = null;
     let phase = 0;
     let smoothAmp = isPlayingRef.current ? 0.25 : 0;
-    let lastTs = 0;
-    let lastDrawTs = 0;
     let visible = true;
     let disposed = false;
-    // Decorative wave: 30 FPS is visually identical to a 60/120 Hz loop and costs half the CPU.
-    const MIN_FRAME_MS = 1000 / 30;
+    // Decorative wave runs through the shared scheduler at 30 FPS.
+    const WAVE_FPS = 30;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -155,27 +154,19 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
     };
 
     const stopLoop = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
       }
-      lastTs = 0;
-      lastDrawTs = 0;
     };
 
-    const tick = (ts: number) => {
-      rafId = null;
+    const step = (ts: number, dtMs: number) => {
+      void ts;
       if (disposed || document.hidden || animationsDisabled || !visible) {
+        stopLoop();
         return;
       }
-      if (lastDrawTs > 0 && ts - lastDrawTs < MIN_FRAME_MS - 1) {
-        rafId = window.requestAnimationFrame(tick);
-        return;
-      }
-      lastDrawTs = ts;
-
-      const dt = lastTs > 0 ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
-      lastTs = ts;
+      const dt = Math.min(0.05, Math.max(0.001, dtMs / 1000));
 
       const playing = isPlayingRef.current;
       const targetAmp = playing ? 0.16 + localAudioEngine.getAmplitude() * 0.84 : 0;
@@ -188,11 +179,10 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
       drawFrame(smoothAmp);
 
       // Keep running while playing or while damping down to calm surface
-      if (playing || smoothAmp > 0.008) {
-        rafId = window.requestAnimationFrame(tick);
-      } else {
+      if (!playing && smoothAmp <= 0.008) {
         smoothAmp = 0;
         drawFrame(0);
+        stopLoop();
       }
     };
 
@@ -204,12 +194,11 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
         return;
       }
       if (isPlayingRef.current || smoothAmp > 0.008) {
-        if (rafId === null) {
-          lastTs = 0;
-          lastDrawTs = 0;
-          rafId = window.requestAnimationFrame(tick);
+        if (!unsubscribe) {
+          unsubscribe = animationScheduler.add(step, { fps: WAVE_FPS });
         }
       } else {
+        stopLoop();
         drawFrame(0);
       }
     };
@@ -219,7 +208,7 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
 
     const ro = new ResizeObserver(() => {
       resize();
-      if (rafId === null) {
+      if (!unsubscribe) {
         drawFrame(smoothAmp);
       }
     });
