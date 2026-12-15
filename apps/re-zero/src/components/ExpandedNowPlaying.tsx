@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   sanitizeArtistName,
@@ -24,6 +26,7 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
+import { EqFilterPopover } from './EqFilterPopover';
 
 export const ExpandedNowPlaying: React.FC = () => {
   const open = useUiStore((s) => s.expandedNowPlayingOpen);
@@ -50,6 +53,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const favoriteIds = useLibraryStore((s) => s.favoriteIds);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
 
+  const [eqOpen, setEqOpen] = useState(false);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const track = player.currentTrack;
@@ -70,15 +74,19 @@ export const ExpandedNowPlaying: React.FC = () => {
   }, [open, track, fetchLyricsForCurrent]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEqOpen(false);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setOpen(false);
+        if (eqOpen) setEqOpen(false);
+        else setOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, setOpen]);
+  }, [open, eqOpen, setOpen]);
 
   const activeLineIndex = useMemo(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return -1;
@@ -131,14 +139,25 @@ export const ExpandedNowPlaying: React.FC = () => {
               <span>Now Playing</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-            >
-              <ChevronDown size={16} />
-              Minimize
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEqOpen(true)}
+                aria-label="Open equalizer and audio effects"
+                className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+              >
+                <SlidersHorizontal size={15} />
+                EQ
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+              >
+                <ChevronDown size={16} />
+                Minimize
+              </button>
+            </div>
           </div>
 
           {/* Main two-column body */}
@@ -417,6 +436,26 @@ export const ExpandedNowPlaying: React.FC = () => {
               </div>
             </div>
           )}
+
+          {eqOpen &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-[90] flex items-center justify-center p-3"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Equalizer and audio effects"
+              >
+                <div
+                  className="absolute inset-0 bg-black/45"
+                  onClick={() => setEqOpen(false)}
+                  aria-hidden="true"
+                />
+                <div className="relative z-10 max-h-[88dvh] w-full max-w-[520px] overflow-y-auto rounded-[22px] rz-panel">
+                  <EqFilterPopover variant="sheet" onClose={() => setEqOpen(false)} />
+                </div>
+              </div>,
+              document.body,
+            )}
         </motion.div>
       )}
     </AnimatePresence>

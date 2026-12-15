@@ -2,6 +2,13 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.2-android] - 2026-12-15
+
+### Android Fixes
+- Added an **EQ** button on the mobile Now Playing screen. It opens the same 15-band equalizer, audiophile presets, Speed & FX controls, and DSP presets as the desktop player, in a phone-sized sheet.
+
+---
+
 ## [2.0.1-android] - 2026-12-15
 
 ### Android Release
