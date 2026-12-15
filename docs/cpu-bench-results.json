@@ -1,0 +1,353 @@
+{
+  "meta": {
+    "date": "2026-12-15T17:43:19.869Z",
+    "exe": "C:\\Users\\Admin\\Documents\\Modified Linux\\Spotibai\\dist\\win-unpacked\\Spotibai.exe",
+    "durationSec": 60,
+    "machine": "Intel(R) Core(TM) i3-7100U CPU @ 2.40GHz (4 cores), 12 GB RAM, Windows_NT 10.0.19045, Node v26.14.0"
+  },
+  "results": [
+    {
+      "id": 1,
+      "name": "Visible, paused, idle (Home)",
+      "avgTotal": 15.99,
+      "p95Total": 20.19,
+      "peakTotal": 21.19,
+      "byType": {
+        "Browser": {
+          "avg": 0.18,
+          "p95": 0.26,
+          "peak": 6.21
+        },
+        "GPU": {
+          "avg": 6.52,
+          "p95": 7.59,
+          "peak": 8.02
+        },
+        "Utility": {
+          "avg": 0.09,
+          "p95": 0.23,
+          "peak": 0.32
+        },
+        "Tab": {
+          "avg": 9.19,
+          "p95": 11.91,
+          "peak": 13.32
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "Minimized, paused",
+      "avgTotal": 2.65,
+      "p95Total": 3.35,
+      "peakTotal": 11.78,
+      "byType": {
+        "Browser": {
+          "avg": 0.07,
+          "p95": 0.15,
+          "peak": 0.59
+        },
+        "GPU": {
+          "avg": 0.08,
+          "p95": 0.19,
+          "peak": 2.88
+        },
+        "Utility": {
+          "avg": 0.01,
+          "p95": 0.02,
+          "peak": 0.13
+        },
+        "Tab": {
+          "avg": 2.49,
+          "p95": 2.5,
+          "peak": 8.31
+        }
+      },
+      "extra": {
+        "longTasks": 1,
+        "notes": [],
+        "seekRequests": 0
+      }
+    },
+    {
+      "id": 3,
+      "name": "Playing, visible (water wave active)",
+      "avgTotal": 20.77,
+      "p95Total": 23.23,
+      "peakTotal": 27.11,
+      "byType": {
+        "Browser": {
+          "avg": 0.22,
+          "p95": 0.38,
+          "peak": 1.39
+        },
+        "GPU": {
+          "avg": 8.89,
+          "p95": 9.7,
+          "peak": 11.48
+        },
+        "Utility": {
+          "avg": 0.21,
+          "p95": 0.27,
+          "peak": 0.44
+        },
+        "Tab": {
+          "avg": 11.45,
+          "p95": 13.44,
+          "peak": 14.82
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Playing, minimized / hidden to tray",
+      "avgTotal": 3.06,
+      "p95Total": 3.31,
+      "peakTotal": 12.27,
+      "byType": {
+        "Browser": {
+          "avg": 0.06,
+          "p95": 0.09,
+          "peak": 0.55
+        },
+        "GPU": {
+          "avg": 0.1,
+          "p95": 0.22,
+          "peak": 3.61
+        },
+        "Utility": {
+          "avg": 0.13,
+          "p95": 0.15,
+          "peak": 0.29
+        },
+        "Tab": {
+          "avg": 2.76,
+          "p95": 2.81,
+          "peak": 7.95
+        }
+      },
+      "extra": {
+        "longTasks": 1,
+        "notes": [],
+        "seekRequests": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Playing with EQ / Speed panel open",
+      "avgTotal": 23.99,
+      "p95Total": 30.79,
+      "peakTotal": 45.17,
+      "byType": {
+        "Browser": {
+          "avg": 0.66,
+          "p95": 4.17,
+          "peak": 10.36
+        },
+        "GPU": {
+          "avg": 10.68,
+          "p95": 12.04,
+          "peak": 19.7
+        },
+        "Utility": {
+          "avg": 0.24,
+          "p95": 0.34,
+          "peak": 0.9
+        },
+        "Tab": {
+          "avg": 12.41,
+          "p95": 15.69,
+          "peak": 19.41
+        }
+      },
+      "extra": {
+        "longTasks": 2,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "Playing, Mini Player only",
+      "avgTotal": 7.14,
+      "p95Total": 8.05,
+      "peakTotal": 14.08,
+      "byType": {
+        "Browser": {
+          "avg": 0.29,
+          "p95": 0.26,
+          "peak": 3.4
+        },
+        "GPU": {
+          "avg": 2.29,
+          "p95": 2.79,
+          "peak": 3.73
+        },
+        "Utility": {
+          "avg": 0.13,
+          "p95": 0.14,
+          "peak": 0.21
+        },
+        "Tab": {
+          "avg": 4.43,
+          "p95": 4.92,
+          "peak": 7.08
+        }
+      },
+      "extra": {
+        "longTasks": 2,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 7,
+      "name": "Scrolling a long list",
+      "avgTotal": 6.92,
+      "p95Total": 7.53,
+      "peakTotal": 8.13,
+      "byType": {
+        "Browser": {
+          "avg": 0.15,
+          "p95": 0.18,
+          "peak": 0.23
+        },
+        "GPU": {
+          "avg": 2.31,
+          "p95": 2.76,
+          "peak": 2.78
+        },
+        "Utility": {
+          "avg": 0.13,
+          "p95": 0.14,
+          "peak": 0.22
+        },
+        "Tab": {
+          "avg": 4.34,
+          "p95": 4.56,
+          "peak": 5.4
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Quick Jump typing (all sources)",
+      "avgTotal": 9.45,
+      "p95Total": 13.39,
+      "peakTotal": 19.41,
+      "byType": {
+        "Browser": {
+          "avg": 0.79,
+          "p95": 2.76,
+          "peak": 9.46
+        },
+        "GPU": {
+          "avg": 2.38,
+          "p95": 2.77,
+          "peak": 3.2
+        },
+        "Utility": {
+          "avg": 0.23,
+          "p95": 0.26,
+          "peak": 0.84
+        },
+        "Tab": {
+          "avg": 6.04,
+          "p95": 8.27,
+          "peak": 9.78
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 9,
+      "name": "Seeking (drag 20x, 30 clicks, 10 s key hold)",
+      "avgTotal": 6.83,
+      "p95Total": 7.36,
+      "peakTotal": 7.5,
+      "byType": {
+        "Browser": {
+          "avg": 0.14,
+          "p95": 0.2,
+          "peak": 0.26
+        },
+        "GPU": {
+          "avg": 2.29,
+          "p95": 2.7,
+          "peak": 2.77
+        },
+        "Utility": {
+          "avg": 0.13,
+          "p95": 0.15,
+          "peak": 0.27
+        },
+        "Tab": {
+          "avg": 4.27,
+          "p95": 4.46,
+          "peak": 4.54
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 1
+      }
+    },
+    {
+      "id": 10,
+      "name": "Resize / move / section switching",
+      "avgTotal": 7.27,
+      "p95Total": 8.68,
+      "peakTotal": 8.98,
+      "byType": {
+        "Browser": {
+          "avg": 0.25,
+          "p95": 0.47,
+          "peak": 0.51
+        },
+        "GPU": {
+          "avg": 2.41,
+          "p95": 2.94,
+          "peak": 3.21
+        },
+        "Utility": {
+          "avg": 0.13,
+          "p95": 0.17,
+          "peak": 0.19
+        },
+        "Tab": {
+          "avg": 4.48,
+          "p95": 5.04,
+          "peak": 5.5
+        }
+      },
+      "extra": {
+        "longTasks": 0,
+        "notes": [],
+        "seekRequests": 0
+      }
+    }
+  ],
+  "notes": [
+    "scenario 9: seek slider not found"
+  ]
+}
