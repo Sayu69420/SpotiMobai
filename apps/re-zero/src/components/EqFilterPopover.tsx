@@ -64,6 +64,7 @@ interface VerticalEqFaderProps {
   band: number;
   freqHz: number;
   gain: number;
+  compact?: boolean;
   onChange: (band: number, nextGain: number) => void;
 }
 
@@ -95,7 +96,7 @@ function loadExpandedEqGroups(): Record<EqGroupKey, boolean> {
 }
 
 const VerticalEqFader: React.FC<VerticalEqFaderProps> = React.memo(
-  ({ band, freqHz, gain, onChange }) => {
+  ({ band, freqHz, gain, compact = false, onChange }) => {
     const trackRef = useRef<HTMLDivElement | null>(null);
     const draggingRef = useRef(false);
     const [activeDrag, setActiveDrag] = useState(false);
@@ -170,7 +171,9 @@ const VerticalEqFader: React.FC<VerticalEqFaderProps> = React.memo(
           onPointerCancel={handlePointerUp}
           onDoubleClick={() => onChange(band, 0)}
           title={`${formatEqFrequency(freqHz)}Hz: ${dbText} (double-click to reset)`}
-          className="relative flex h-[112px] w-6 cursor-ns-resize items-center justify-center"
+          className={`relative flex h-[112px] cursor-ns-resize items-center justify-center ${
+            compact ? 'w-[18px]' : 'w-6'
+          }`}
         >
           <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.12]">
             <div
@@ -192,7 +195,11 @@ const VerticalEqFader: React.FC<VerticalEqFaderProps> = React.memo(
             style={{ bottom: `${valuePercent}%` }}
           />
         </div>
-        <span className="text-[9.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
+        <span
+          className={`font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F] ${
+            compact ? 'text-[8.5px]' : 'text-[9.5px]'
+          }`}
+        >
           {formatEqFrequency(freqHz)}
         </span>
       </div>
@@ -468,7 +475,17 @@ const CompactToggleRow: React.FC<CompactToggleRowProps> = ({
   </div>
 );
 
-export const EqFilterPopover: React.FC = () => {
+interface EqFilterPopoverProps {
+  /** `popover` anchors to the desktop player dock; `sheet` fills a mobile sheet container. */
+  variant?: 'popover' | 'sheet';
+  onClose?: () => void;
+}
+
+export const EqFilterPopover: React.FC<EqFilterPopoverProps> = ({
+  variant = 'popover',
+  onClose,
+}) => {
+  const sheet = variant === 'sheet';
   const filters = usePlayerStore((s) => s.player.filters);
   const eqPresets = usePlayerStore((s) => s.eqPresets);
   const speedFx = usePlayerStore((s) => s.speedFx);
@@ -606,12 +623,20 @@ export const EqFilterPopover: React.FC = () => {
       onMouseDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`rz-panel rz-popover absolute bottom-[calc(100%+12px)] right-0 z-50 origin-bottom-right overflow-hidden rounded-[22px] p-4 text-[#111111] dark:text-[#F5F5F7] ${
-        activeTab === 'eq' ? 'w-[520px]' : 'w-[376px]'
-      }`}
+      className={
+        sheet
+          ? 'relative w-full max-w-full overflow-hidden rounded-[22px] p-4 text-[#111111] dark:text-[#F5F5F7]'
+          : `rz-panel rz-popover absolute bottom-[calc(100%+12px)] right-0 z-50 origin-bottom-right overflow-hidden rounded-[22px] p-4 text-[#111111] dark:text-[#F5F5F7] ${
+              activeTab === 'eq' ? 'w-[520px]' : 'w-[376px]'
+            }`
+      }
     >
       {/* Top Segmented Tabs: EQ | Speed & FX */}
-      <div className="flex items-center justify-between gap-2 pb-3 border-b border-black/[0.06] dark:border-white/[0.08]">
+      <div
+        className={`flex items-center justify-between gap-2 pb-3 border-b border-black/[0.06] dark:border-white/[0.08] ${
+          sheet ? 'flex-wrap' : ''
+        }`}
+      >
         <div
           role="tablist"
           aria-label="Audio Studio Tabs"
@@ -674,6 +699,16 @@ export const EqFilterPopover: React.FC = () => {
               <RotateCcw size={12} />
               Flat
             </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close audio settings"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.05] text-[#6E6E73] transition hover:bg-black/[0.09] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
         ) : (
           hasCustomSpeedFx && (
@@ -848,13 +883,14 @@ export const EqFilterPopover: React.FC = () => {
 
           {/* 15-Band Vertical Sliders */}
           <div className="mt-3.5 rounded-2xl bg-black/[0.025] px-2.5 py-3 dark:bg-white/[0.04]">
-            <div className="grid grid-cols-15 gap-0.5">
+            <div className={`grid grid-cols-15 gap-0.5 ${sheet ? 'overflow-x-auto pb-1' : ''}`}>
               {EQ_BAND_FREQUENCIES.map((freq, idx) => (
                 <VerticalEqFader
                   key={freq}
                   band={idx}
                   freqHz={freq}
                   gain={localBands[idx]?.gain ?? 0}
+                  compact={sheet}
                   onChange={handleBandChange}
                 />
               ))}
