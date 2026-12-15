@@ -345,8 +345,14 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
         const playing = await helpers.ensurePlaying();
         if (!playing) notes.push('scenario 9: no track was playing; seek results are idle only');
         const p = await helpers.getPage();
-        const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
-        if ((await openBtn.count()) > 0) await openBtn.click({ timeout: 1500 }).catch(() => undefined);
+        const slider = p.locator('[aria-label="Seek track position"]').first();
+        if ((await slider.count()) === 0) {
+          const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
+          if ((await openBtn.count()) > 0) {
+            await openBtn.click({ timeout: 1500 }).catch(() => undefined);
+          }
+          await slider.waitFor({ state: 'attached', timeout: 3000 }).catch(() => undefined);
+        }
         await p.waitForTimeout(600);
       };
       during = async (tick) => {
@@ -441,11 +447,15 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push('| # | Scenario | Avg total | p95 total | Peak total | Main | Renderer | GPU | Utility | Long tasks >50ms |');
   lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  const avgFor = (byType, name) => {
+    const key = Object.keys(byType ?? {}).find((k) => k.toLowerCase() === name);
+    return key ? byType[key].avg : 0;
+  };
   for (const r of report.results) {
     const bt = r.byType ?? {};
     lines.push(
       `| ${r.id} | ${r.name} | ${r.avgTotal} | ${r.p95Total} | ${r.peakTotal} | ` +
-        `${bt.browser?.avg ?? 0} | ${bt.tab?.avg ?? 0} | ${bt.gpu?.avg ?? 0} | ${bt.utility?.avg ?? 0} | ${r.extra.longTasks ?? 0} |`,
+        `${avgFor(bt, 'browser')} | ${avgFor(bt, 'tab')} | ${avgFor(bt, 'gpu')} | ${avgFor(bt, 'utility')} | ${r.extra.longTasks ?? 0} |`,
     );
   }
   lines.push('');

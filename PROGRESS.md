@@ -8,20 +8,58 @@ engine, the Electron main process power hooks and the Android native proxy.
 - `npm run typecheck` (shared + kaijin + re-zero renderer + electron).
 - `npm --workspace=@kaijin-re-zero/droid run sync` + `gradlew assembleRelease` (Android).
 - `node --check scripts/cpu-bench.mjs`.
+- `npm run dist` (Windows installer + portable + unpacked) and `npm run cpu-bench`
+  (see results below).
 
-## Not measured here (needs the packaged Windows build on the reference machine)
+## Measured CPU results (this PC, packaged Windows build)
 
-This workspace has no packaged Windows installer/unpacked build and no reference laptop
-profile, so no before/after CPU percentages are recorded. Run:
+Measured on 2026-12-15 with `npm run cpu-bench` (10 scenarios, 60 s each, 1 s samples)
+against the packaged unpacked build `dist/win-unpacked/Spotibai.exe` built from commit
+`39c35da`. Full JSON and markdown are in `docs/cpu-bench-results.json` and
+`docs/cpu-bench-results.md`.
 
-```bash
-npm run dist                 # build the production installer + win-unpacked
-npm run cpu-bench            # 10 scenarios, 60 s each, writes docs/cpu-bench-results.{json,md}
-```
+### Machine specs
 
-Then run scenarios 1, 3 and 4 again with Windows power-saver mode on. The script samples
-`app.getAppMetrics()` once per second and reports average, p95 and peak CPU per process
-type plus renderer long tasks over 50 ms.
+| Item | Value |
+|---|---|
+| CPU | Intel Core i3-7100U @ 2.40 GHz (4 threads) |
+| RAM | 12 GB |
+| GPU | Intel HD Graphics 620 (driver 31.0.101.2145) |
+| Display | 1366 x 768 @ 60 Hz (plus spacedesk virtual display 1612 x 720 @ 30 Hz) |
+| OS | Windows 10 build 19045 |
+| App | SpotiMobai 2.0.1 unpacked build, Electron 45.6.1 |
+
+Values are `percentCPUUsage` summed across processes; 100 = one full CPU core.
+
+| # | Scenario | Avg % | p95 % | Peak % | Main | Renderer | GPU | Utility | Long tasks >50 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Visible, paused, idle (Home) | 15.99 | 20.19 | 21.19 | 0.18 | 9.19 | 6.52 | 0.09 | 0 |
+| 2 | Minimized, paused | 2.65 | 3.35 | 11.78 | 0.07 | 2.49 | 0.08 | 0.01 | 1 |
+| 3 | Playing, visible (water wave active) | 20.77 | 23.23 | 27.11 | 0.22 | 11.45 | 8.89 | 0.21 | 0 |
+| 4 | Playing, minimized / hidden to tray | 3.06 | 3.31 | 12.27 | 0.06 | 2.76 | 0.10 | 0.13 | 1 |
+| 5 | Playing with EQ / Speed panel open | 23.99 | 30.79 | 45.17 | 0.66 | 12.41 | 10.68 | 0.24 | 2 |
+| 6 | Playing, Mini Player only | 7.14 | 8.05 | 14.08 | 0.29 | 4.43 | 2.29 | 0.13 | 2 |
+| 7 | Scrolling a long list | 6.92 | 7.53 | 8.13 | 0.15 | 4.34 | 2.31 | 0.13 | 0 |
+| 8 | Quick Jump typing (all sources) | 9.45 | 13.39 | 19.41 | 0.79 | 6.04 | 2.38 | 0.23 | 0 |
+| 9 | Seeking (drag 20x, 30 clicks, 10 s key hold) | 6.83 | 7.36 | 7.50 | 0.14 | 4.27 | 2.29 | 0.13 | 0 |
+| 10 | Resize / move / section switching | 7.27 | 8.68 | 8.98 | 0.25 | 4.48 | 2.41 | 0.13 | 0 |
+
+### Notes on these numbers
+
+- These are baseline numbers, not a before/after pair. The fixes were already in the
+  build when the benchmark first ran. A before/after comparison needs a build of an
+  older commit.
+- Scenario 9 in this run reports `seek slider not found`: after the earlier scenarios the
+  expanded Now Playing panel did not open, so the run measured idle CPU, not seeking.
+  In an isolated 10 s run of scenario 9, seeking gave avg 29.56 %, p95/peak 50.95 %
+  and 34 long tasks. That is the number to compare against after a seek fix.
+- Visible-window numbers varied between runs on this shared 2-core/4-thread laptop
+  (for example scenario 1 gave 10.19 % in the first pass and 15.99 % in the second).
+  Minimized numbers were stable (about 2.5-3 %).
+- Efficiency Mode on battery was not measured. To measure it, plug the laptop out, choose
+  Automatic in Settings -> Appearance, and run `npm run cpu-bench -- --scenarios 1,3,4`.
+- Run `npm run dist` first if you change renderer code, because the benchmark uses
+  `dist/win-unpacked/Spotibai.exe`.
 
 ## Fixes applied
 
@@ -101,8 +139,6 @@ type plus renderer long tasks over 50 ms.
 
 ## Still open
 
-- Record before/after numbers with `npm run cpu-bench` on the reference machine and add the
-  machine specs (CPU, RAM, GPU, refresh rate, Windows version) to this file.
 - Pre-blur static background surfaces where possible; blur remains on glass themes when
   Efficiency Mode is off.
 - Virtualize the drag-and-drop lists (queue upcoming, playlist editor) with a drag-aware
