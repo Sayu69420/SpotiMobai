@@ -28,6 +28,7 @@ import { ArtworkImage } from '@/components/ArtworkImage';
 import { getSourceBadgeClass, SourceBrandMark, SpotifyMark } from '@/components/BrandIcons';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualList } from '@/components/VirtualList';
 import { apiClient } from '@/lib/apiClient';
 import { formatFileSize, formatTime } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
@@ -684,12 +685,12 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-0.5">
-                  {filteredLocalFiles.map((file, idx) => (
-                    <div
-                      key={file.id}
-                      className="group flex items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
-                    >
+                <VirtualList
+                  items={filteredLocalFiles}
+                  itemHeight={62}
+                  getKey={(file) => file.id}
+                  renderItem={(file, idx) => (
+                    <div className="group flex h-full items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-black/[0.035] dark:hover:bg-white/[0.05]">
                       <span className="w-6 text-center text-[12px] font-medium tabular-nums text-[#55555B] dark:text-[#A1A1AA]">
                         {idx + 1}
                       </span>
@@ -759,8 +760,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                         </span>
                       </div>
                     </div>
-                  ))}
-                </div>
+                  )}
+                />
               )}
             </div>
           ) : !trimmedQuery ? (
@@ -981,12 +982,12 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       </span>
                     </div>
                   )}
-                  <div className="flex flex-col gap-0.5">
-                    {dedupedRemoteTracks.map((track, idx) => (
-                      <div
-                        key={`remote-${track.identifier}-${idx}`}
-                        onMouseEnter={() => prefetchTrack(track)}
-                      >
+                  <VirtualList
+                    items={dedupedRemoteTracks}
+                    itemHeight={58}
+                    getKey={(track, idx) => `remote-${track.identifier}-${idx}`}
+                    renderItem={(track, idx) => (
+                      <div onMouseEnter={() => prefetchTrack(track)}>
                         <TrackRow
                           track={track}
                           index={idx}
@@ -994,8 +995,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                           onPlayNow={() => void playTrack(track, 'now')}
                         />
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  />
                 </div>
               )}
             </div>

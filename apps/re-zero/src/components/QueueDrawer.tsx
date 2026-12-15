@@ -26,6 +26,7 @@ import { formatDurationSummary, formatTime } from '@/lib/format';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
+import { VirtualList } from './VirtualList';
 
 interface SortableQueueRowProps {
   id: string;
@@ -353,16 +354,18 @@ export const QueueDrawer: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-0.5">
-                    {queue.previous.map((track, idx) => {
+                  <VirtualList
+                    items={queue.previous}
+                    itemHeight={58}
+                    getKey={(track, idx) => `${track.identifier}-${idx}`}
+                    renderItem={(track, idx) => {
                       const prevTitle = sanitizeTrackTitle(track.title, track.author);
                       const prevAuthor = sanitizeArtistName(track.author);
                       return (
                         <button
-                          key={`${track.identifier}-${idx}`}
                           type="button"
                           onClick={() => void playTrack(track, 'now')}
-                          className="group flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                          className="group flex h-full w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                         >
                           <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg">
                             <ArtworkImage
@@ -388,8 +391,8 @@ export const QueueDrawer: React.FC = () => {
                           </span>
                         </button>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 )}
               </div>
             )}
