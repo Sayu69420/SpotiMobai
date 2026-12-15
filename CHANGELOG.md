@@ -2,6 +2,14 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.1-android] - 2026-12-15
+
+### Android Release
+- Added the **SpotiMobai for Android** APK (`SpotiMobai-2.0.1-android.apk`): Capacitor WebView shell, in-WebView mobile engine, native loopback audio proxy, foreground playback notification, and mobile UI shell.
+- Enabled release APK signing with the local debug key so the APK installs as an update over the debug build.
+
+---
+
 ## [2.0.1] - 2026-12-15
 
 ### Fixes

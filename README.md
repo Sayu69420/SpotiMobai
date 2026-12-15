@@ -42,8 +42,11 @@ Electron Renderer (React + PlayerStateMachine + Windows SMTC)
 
 ---
 
-## Download (Windows x64)
-Download pre-built Windows binaries from the [GitHub Releases](https://github.com/jikuxtoku/SpotiMobai/releases) page:
+## Download
+Download pre-built binaries from the [GitHub Releases](https://github.com/Sayu69420/SpotiMobai/releases) page:
+- **Android:** `SpotiMobai-<version>-android.apk` (sideload on Android 8.0+, minSdk 26; signed with the debug key for sideload updates)
+
+### Windows x64
 - **Installer:** `SpotiMobai-<version>-x64.exe` (Start Menu + Desktop shortcuts, stores user data in `%APPDATA%\SpotiMobai`)
 - **Portable:** `SpotiMobai-Portable-<version>.exe` (runs from any folder or USB drive, stores all data — SQLite DB, caches, and self-updated `bin/yt-dlp.exe` — in `data\` next to the executable, leaving nothing in `%APPDATA%` or Registry)
 - **Checksums:** Verify downloads against `SHA256SUMS.txt` attached to each release.
@@ -58,7 +61,7 @@ Download pre-built Windows binaries from the [GitHub Releases](https://github.co
 
 ## Build from Source (One-Command Setup)
 ```bash
-git clone https://github.com/jikuxtoku/SpotiMobai.git
+git clone https://github.com/Sayu69420/SpotiMobai.git
 cd SpotiMobai
 npm install
 npm run setup   # downloads pinned yt-dlp.exe (SHA-256 verified) & creates local .env
