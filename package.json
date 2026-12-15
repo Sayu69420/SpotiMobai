@@ -26,7 +26,8 @@
     "dev:mobile": "npm --workspace=@kaijin-re-zero/re-zero run dev:renderer",
     "test:mobile": "node scripts/mobile-smoke.mjs",
     "icons:android": "node scripts/mobile-icons.mjs",
-    "build:android": "npm --workspace=@kaijin-re-zero/droid run build:apk"
+    "build:android": "npm --workspace=@kaijin-re-zero/droid run build:apk",
+    "cpu-bench": "node scripts/cpu-bench.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
