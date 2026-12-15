@@ -599,7 +599,7 @@ export class EngineHost {
 
     if (isOffline) {
       const offlineReason = !online || simulateOffline
-        ? 'No internet connection detected. You can open Spotibai offline to play local and cached tracks.'
+        ? 'No internet connection detected. You can open SpotiMobai offline to play local and cached tracks.'
         : 'Could not reach YouTube Music and no local yt-dlp.exe fallback binary was found.';
       this.writeLog(`Startup completed in OFFLINE mode (${Date.now() - startedAt}ms): ${offlineReason}`);
       const offlineStatus: EngineStartupStatus = {

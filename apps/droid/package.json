@@ -1,0 +1,19 @@
+{
+  "name": "@kaijin-re-zero/droid",
+  "version": "2.0.1",
+  "private": true,
+  "description": "SpotiMobai Android shell (Capacitor) hosting the Re-Zero renderer + in-WebView mobile engine",
+  "type": "module",
+  "scripts": {
+    "build:web": "npm --workspace=@kaijin-re-zero/re-zero run build:renderer",
+    "sync": "npm run build:web && cap sync android",
+    "build:apk": "npm run sync && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/core": "9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  }
+}

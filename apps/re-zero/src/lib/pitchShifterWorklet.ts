@@ -1,4 +1,4 @@
-export const PITCH_SHIFTER_WORKLET_NAME = 'spotibai-pitch-shifter';
+export const PITCH_SHIFTER_WORKLET_NAME = 'SpotiMobai-pitch-shifter';
 
 /**
  * Self-contained stereo dual-window Hann-modulated delay pitch shifter
@@ -6,7 +6,7 @@ export const PITCH_SHIFTER_WORKLET_NAME = 'spotibai-pitch-shifter';
  * thread with zero-latency true bypass when pitchRatio ~= 1.0.
  */
 export const PITCH_SHIFTER_WORKLET_CODE = `
-class SpotibaiPitchShifterProcessor extends AudioWorkletProcessor {
+class SpotiMobaiPitchShifterProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       {
@@ -132,5 +132,5 @@ class SpotibaiPitchShifterProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('${PITCH_SHIFTER_WORKLET_NAME}', SpotibaiPitchShifterProcessor);
+registerProcessor('${PITCH_SHIFTER_WORKLET_NAME}', SpotiMobaiPitchShifterProcessor);
 `;

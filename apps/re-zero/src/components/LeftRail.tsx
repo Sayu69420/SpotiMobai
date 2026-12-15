@@ -59,8 +59,8 @@ export const LeftRail: React.FC = () => {
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => pushRoute({ view: 'home' })}
-          title="Spotibai"
-          aria-label="Spotibai"
+          title="SpotiMobai"
+          aria-label="SpotiMobai"
           className="group rounded-xl p-0.5"
         >
           <BrandMark size={40} />

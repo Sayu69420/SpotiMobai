@@ -95,7 +95,7 @@ export function createMiniWindow(options: CreateMiniWindowOptions): BrowserWindo
     alwaysOnTop: true,
     skipTaskbar: false,
     show: false,
-    title: 'Spotibai Mini Player',
+    title: 'SpotiMobai Mini Player',
     icon: options.iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

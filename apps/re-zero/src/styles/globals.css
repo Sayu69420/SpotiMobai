@@ -664,3 +664,271 @@ input[type="range"].rz-range::-webkit-slider-thumb:hover {
   animation-play-state: paused !important;
   transform: scaleY(0.32) !important;
 }
+
+/* ==========================================================================
+   Android / Mobile Shell (html.rz-mobile) — touch-first layout overrides
+   ========================================================================== */
+html.rz-mobile,
+html.rz-mobile body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+html.rz-mobile * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.rz-mobile button,
+html.rz-mobile a {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html.rz-mobile .rz-scroll::-webkit-scrollbar,
+html.rz-mobile .no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+html.rz-mobile .rz-mobile-root {
+  padding-top: 0;
+}
+
+/* Queue sheet (rendered inside the mobile overlay wrapper) */
+html.rz-mobile .rz-queue-overlay .rz-queue-aside {
+  width: min(88vw, 360px) !important;
+  height: 100% !important;
+  border-radius: 24px !important;
+}
+
+html.rz-mobile .rz-queue-overlay .rz-queue-aside > div {
+  width: 100% !important;
+}
+
+/* Expanded Now Playing: edge-to-edge full-screen sheet */
+html.rz-mobile .rz-np-root {
+  inset: 0 !important;
+  border-radius: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  z-index: 60 !important;
+}
+
+html.rz-mobile .rz-np-topbar {
+  padding: 12px 16px 8px !important;
+}
+
+html.rz-mobile .rz-np-body {
+  display: flex !important;
+  flex-direction: column;
+  gap: 16px !important;
+  padding: 4px 16px 24px !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.rz-mobile .rz-np-art {
+  flex: none !important;
+  width: 100%;
+  justify-content: flex-start !important;
+}
+
+html.rz-mobile .rz-np-art > div {
+  max-width: min(68vw, 300px) !important;
+  width: 100%;
+  margin: 0 auto;
+}
+
+html.rz-mobile .rz-np-lyrics {
+  flex: none !important;
+  min-height: 320px;
+  max-height: 52vh;
+  padding: 16px !important;
+}
+
+/* Home */
+html.rz-mobile .rz-home-scroll {
+  padding: 14px 14px 24px !important;
+}
+
+html.rz-mobile .rz-home-inner {
+  gap: 22px !important;
+  padding-bottom: 24px !important;
+}
+
+html.rz-mobile .rz-home-scroll .p-6 {
+  padding: 16px !important;
+}
+
+html.rz-mobile .rz-home-scroll .rounded-2xl.border-dashed {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px !important;
+}
+
+/* Search */
+html.rz-mobile .rz-search-header {
+  padding: 12px 14px 10px !important;
+}
+
+html.rz-mobile .rz-search-results {
+  padding: 14px 12px 24px !important;
+}
+
+/* Library: playlist sidebar becomes a horizontal chip strip */
+html.rz-mobile .rz-library-root {
+  flex-direction: column !important;
+}
+
+html.rz-mobile .rz-library-sidebar {
+  flex-direction: row !important;
+  align-items: center;
+  width: 100% !important;
+  flex: none !important;
+  padding: 8px 10px !important;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-right: 0 !important;
+  border-bottom: 1px solid var(--rz-hairline);
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 0 !important;
+  flex: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) > h2 {
+  display: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) button {
+  margin-top: 0 !important;
+  width: auto !important;
+  white-space: nowrap;
+  padding: 6px 10px !important;
+  gap: 7px !important;
+  flex: none;
+  border-radius: 12px !important;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) button > div {
+  flex: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) button p:last-child {
+  display: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(1) button > span:first-child {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 8px !important;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(2) {
+  margin-top: 0 !important;
+  padding: 0 !important;
+  flex: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(2) > span {
+  display: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) {
+  flex: none !important;
+  overflow: visible !important;
+  padding: 0 !important;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div.px-3 {
+  padding: 0 !important;
+  gap: 6px;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div.px-3 > p {
+  display: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div.px-3 > button {
+  margin-top: 0 !important;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div > button {
+  width: auto !important;
+  white-space: nowrap;
+  padding: 6px 9px !important;
+  gap: 7px !important;
+  flex: none;
+  border-radius: 12px !important;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div > button p:last-child {
+  display: none;
+}
+
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div > button img,
+html.rz-mobile .rz-library-sidebar > div:nth-child(3) > div > button > div {
+  width: 26px !important;
+  height: 26px !important;
+}
+
+html.rz-mobile .rz-library-detail > div:first-child {
+  padding: 12px 16px !important;
+}
+
+html.rz-mobile .rz-library-detail h1 {
+  font-size: 21px !important;
+}
+
+html.rz-mobile .rz-library-detail .h-20.w-20 {
+  height: 56px !important;
+  width: 56px !important;
+}
+
+html.rz-mobile .rz-library-detail .max-w-\[300px\] {
+  max-width: none !important;
+}
+
+/* Settings: hide split-pane sidebar (mobile picker shown instead) */
+html.rz-mobile .rz-settings-sidebar {
+  display: none !important;
+}
+
+html.rz-mobile .rz-settings-header {
+  padding: 12px 16px 10px !important;
+}
+
+html.rz-mobile .rz-settings-header h1 {
+  font-size: 18px !important;
+}
+
+html.rz-mobile .rz-settings-scroll {
+  padding: 14px 14px 28px !important;
+}
+
+/* Track rows on touch devices: keep row actions visible (no hover) */
+html.rz-mobile .rz-track-row button.opacity-0 {
+  opacity: 0.6 !important;
+}
+
+html.rz-mobile .rz-track-row button[title="Play Next"] {
+  display: none !important;
+}

@@ -18,6 +18,8 @@ import { TrackContextMenu } from './components/TrackContextMenu';
 import { resolveArtworkUrl } from './lib/format';
 import { localAudioEngine } from './lib/localAudioEngine';
 import { MediaSessionController } from './lib/mediaSessionController';
+import { MobileShell } from './mobile/MobileShell';
+import { isMobileRuntime } from './mobile/mode';
 import { useConnectionStore } from './store/useConnectionStore';
 import { usePlayerStore } from './store/usePlayerStore';
 import {
@@ -203,6 +205,7 @@ const MiniWindowApp: React.FC = () => {
 };
 
 const MainShellApp: React.FC = () => {
+  const [mobileMode] = useState(() => isMobileRuntime());
   const history = useUiStore((s) => s.history);
   const historyIndex = useUiStore((s) => s.historyIndex);
   const theme = useUiStore((s) => s.theme);
@@ -467,7 +470,7 @@ const MainShellApp: React.FC = () => {
   // Mount Windows Media Session / SMTC controller driven directly by usePlayerStore
   useEffect(() => {
     const controller = new MediaSessionController({
-      defaultAlbum: 'Spotibai',
+      defaultAlbum: 'SpotiMobai',
       handlers: {
         play: () => void usePlayerStore.getState().playPlayback(),
         pause: () => void usePlayerStore.getState().pausePlayback(),
@@ -655,6 +658,16 @@ const MainShellApp: React.FC = () => {
 
   const glass = isGlassTheme(theme);
   const useInPageMiniFallback = isMiniMode && !window.reZero?.miniPlayer;
+
+  // Android / mobile mode: dedicated touch-first shell (bottom tabs, mini player, sheets)
+  // while still running all the shared bootstrap, playback, and bridge-sync hooks above.
+  if (mobileMode) {
+    return (
+      <MotionConfig reducedMotion={performanceMode || isLowPowerMode ? 'always' : 'user'}>
+        <MobileShell routeKey={routeKey} />
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion={performanceMode || isLowPowerMode ? 'always' : 'user'}>

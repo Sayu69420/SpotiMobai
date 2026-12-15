@@ -293,7 +293,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
             {track ? cleanTitle : 'Nothing Playing'}
           </p>
           <p className="mt-0.5 truncate text-[11px] text-[#6E6E73] dark:text-[#98989F]">
-            {track ? cleanArtist : 'Spotibai Mini Player'}
+            {track ? cleanArtist : 'SpotiMobai Mini Player'}
           </p>
         </div>
 
@@ -393,8 +393,8 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
           whileTap={{ scale: 0.9 }}
           type="button"
           onClick={() => void handleExpand()}
-          title="Expand Spotibai"
-          aria-label="Expand Spotibai"
+          title="Expand SpotiMobai"
+          aria-label="Expand SpotiMobai"
           className="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[#111111] transition-colors hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.15]"
         >
           <Maximize2 size={12.5} />

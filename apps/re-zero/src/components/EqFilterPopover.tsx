@@ -67,7 +67,7 @@ interface VerticalEqFaderProps {
   onChange: (band: number, nextGain: number) => void;
 }
 
-const EQ_GROUPS_STORAGE_KEY = 'spotibai:eq-preset-groups:v1';
+const EQ_GROUPS_STORAGE_KEY = 'SpotiMobai:eq-preset-groups:v1';
 
 type EqGroupKey = EqPresetCategory | 'custom';
 

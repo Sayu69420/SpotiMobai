@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SpotiMobai</string>
+    <string name="title_activity_main">SpotiMobai</string>
+    <string name="package_name">com.spotibai.mobile</string>
+    <string name="custom_url_scheme">com.spotibai.mobile</string>
+</resources>

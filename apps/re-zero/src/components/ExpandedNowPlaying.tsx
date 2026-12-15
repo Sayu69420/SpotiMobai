@@ -114,7 +114,7 @@ export const ExpandedNowPlaying: React.FC = () => {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 24, scale: 0.985 }}
           transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-          className="fixed inset-3 z-40 flex flex-col overflow-hidden rounded-[24px] rz-panel rz-popover select-none"
+          className="rz-np-root fixed inset-3 z-40 flex flex-col overflow-hidden rounded-[24px] rz-panel rz-popover select-none"
         >
           {/* Soft dynamic ambient pastel backdrop */}
           <div
@@ -125,7 +125,7 @@ export const ExpandedNowPlaying: React.FC = () => {
           />
 
           {/* Top overlay bar */}
-          <div className="relative z-10 flex items-center justify-between px-7 pt-5 pb-3">
+          <div className="rz-np-topbar relative z-10 flex items-center justify-between px-7 pt-5 pb-3">
             <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
               <Mic2 size={14} />
               <span>Now Playing</span>
@@ -152,9 +152,9 @@ export const ExpandedNowPlaying: React.FC = () => {
               </p>
             </div>
           ) : (
-            <div className="relative z-10 grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-8 px-8 pb-8 pt-2">
+            <div className="rz-np-body relative z-10 grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-8 px-8 pb-8 pt-2">
               {/* Left column: Fluid Focal Artwork + Transport Controls */}
-              <div className="lg:col-span-5 flex flex-col items-center justify-center">
+              <div className="rz-np-art lg:col-span-5 flex flex-col items-center justify-center">
                 <div className="w-full max-w-[360px]">
                   <motion.div
                     key={track.identifier}
@@ -327,7 +327,7 @@ export const ExpandedNowPlaying: React.FC = () => {
               </div>
 
               {/* Right column: Synced Karaoke-Style Lyrics (LRCLIB) */}
-              <div className="rz-glass-blur lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/60 p-6 backdrop-blur-md dark:border-white/[0.08] dark:bg-white/[0.035]">
+              <div className="rz-np-lyrics rz-glass-blur lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/60 p-6 backdrop-blur-md dark:border-white/[0.08] dark:bg-white/[0.035]">
                 <div className="flex items-center justify-between pb-4 border-b border-black/[0.06] dark:border-white/[0.08]">
                   <div className="flex items-center gap-2">
                     <h3 className="text-[14px] font-semibold text-[#111111] dark:text-[#F5F5F7]">

@@ -33,7 +33,7 @@ function main(): void {
   const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
-  console.log('\n=== Spotibai Windows Release Build (NSIS Installer + Portable) ===\n');
+  console.log('\n=== SpotiMobai Windows Release Build (NSIS Installer + Portable) ===\n');
 
   // 1. Build all workspaces (shared, kaijin, re-zero renderer + in-process electron main)
   runCmd(npmBin, ['run', 'build']);
@@ -69,7 +69,7 @@ function main(): void {
   if (fs.existsSync(DIST_OUT_DIR)) {
     const exes = fs
       .readdirSync(DIST_OUT_DIR)
-      .filter((name) => name.startsWith('Spotibai-') && name.toLowerCase().endsWith('.exe'))
+      .filter((name) => name.startsWith('SpotiMobai-') && name.toLowerCase().endsWith('.exe'))
       .sort();
 
     if (exes.length > 0) {

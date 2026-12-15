@@ -37,8 +37,30 @@ function parseSocketPayload<T>(schema: z.ZodType<T>, payload: unknown, eventName
   if (result.success) {
     return result.data;
   }
-  console.warn(`[Spotibai Socket] Schema validation warning on "${eventName}":`, result.error.issues);
+  console.warn(`[SpotiMobai Socket] Schema validation warning on "${eventName}":`, result.error.issues);
   return payload as T;
+}
+
+/**
+ * In-process replacement for the socket.io connection (used by the mobile engine).
+ * When installed, KaijinSocketManager delegates connect/emit/subscriptions to it.
+ */
+export interface LocalSocketBridge {
+  connect(bridgeUrl: string, token: string, handlers: SocketHandlers): void;
+  disconnect(): void;
+  isConnected(): boolean;
+  emit(event: keyof ClientToServerEvents, payload: unknown): boolean;
+  subscribeDiagnostics(cb: (entry: LogEntry) => void): () => void;
+  onRemoteStatus(cb: (status: RemoteStatus) => void): () => void;
+}
+
+let localBridge: LocalSocketBridge | null = null;
+
+export function setLocalSocketBridge(bridge: LocalSocketBridge | null): void {
+  if (localBridge && localBridge !== bridge) {
+    localBridge.disconnect();
+  }
+  localBridge = bridge;
 }
 
 class KaijinSocketManager {
@@ -52,6 +74,11 @@ class KaijinSocketManager {
   connect(bridgeUrl: string, token: string, handlers: SocketHandlers): void {
     this.disconnect();
     this.handlers = handlers;
+
+    if (localBridge) {
+      localBridge.connect(bridgeUrl, token, handlers);
+      return;
+    }
 
     const cleanUrl = bridgeUrl.replace(/\/+$/, '');
     const socket: TypedKaijinSocket = io(cleanUrl, {
@@ -202,6 +229,9 @@ class KaijinSocketManager {
       document.removeEventListener('visibilitychange', this.onVisibilityListener);
       this.onVisibilityListener = null;
     }
+    if (localBridge) {
+      localBridge.disconnect();
+    }
     if (this.socket) {
       this.socket.removeAllListeners();
       this.socket.disconnect();
@@ -210,12 +240,20 @@ class KaijinSocketManager {
   }
 
   isConnected(): boolean {
+    if (localBridge) return localBridge.isConnected();
     return this.socket?.connected ?? false;
   }
 
   subscribeDiagnostics(cb: (entry: LogEntry) => void): () => void {
     const wasEmpty = this.diagnosticsListeners.size === 0;
     this.diagnosticsListeners.add(cb);
+    if (localBridge) {
+      const unsubLocal = localBridge.subscribeDiagnostics(cb);
+      return () => {
+        this.diagnosticsListeners.delete(cb);
+        unsubLocal();
+      };
+    }
     if (wasEmpty && this.socket?.connected) {
       this.socket.emit('diagnostics:subscribe');
     }
@@ -229,6 +267,13 @@ class KaijinSocketManager {
 
   onRemoteStatus(cb: (status: RemoteStatus) => void): () => void {
     this.remoteStatusListeners.add(cb);
+    if (localBridge) {
+      const unsubLocal = localBridge.onRemoteStatus(cb);
+      return () => {
+        this.remoteStatusListeners.delete(cb);
+        unsubLocal();
+      };
+    }
     return () => {
       this.remoteStatusListeners.delete(cb);
     };
@@ -238,6 +283,9 @@ class KaijinSocketManager {
     event: K,
     ...args: Parameters<ClientToServerEvents[K]>
   ): boolean {
+    if (localBridge) {
+      return localBridge.emit(event, args[0] as unknown);
+    }
     if (!this.socket || !this.socket.connected) {
       return false;
     }

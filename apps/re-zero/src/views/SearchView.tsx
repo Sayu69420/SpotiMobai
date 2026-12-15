@@ -497,7 +497,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky Search Header */}
-      <div className="shrink-0 border-b border-black/[0.06] px-8 pt-6 pb-4 dark:border-white/[0.08]">
+      <div className="rz-search-header shrink-0 border-b border-black/[0.06] px-8 pt-6 pb-4 dark:border-white/[0.08]">
         <div className="mx-auto max-w-[1060px]">
           <form onSubmit={handleImmediateSubmit} className="relative flex items-center">
             {isDirectUrl ? (
@@ -621,7 +621,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
       </div>
 
       {/* Results Area */}
-      <div className="rz-scroll flex-1 overflow-y-auto px-8 py-5">
+      <div className="rz-search-results rz-scroll flex-1 overflow-y-auto px-8 py-5">
         <div className="mx-auto max-w-[1060px]">
           {source === 'local' ? (
             <div className="flex flex-col gap-3">
