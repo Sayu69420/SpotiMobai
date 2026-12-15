@@ -224,6 +224,7 @@ export class LocalAudioEngine {
   private recoveryTimer: number | null = null;
   private bufferingDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private seekRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   private seekGainDimmed = false;
 
   private readonly boundContextStateChange = () => {
@@ -1041,6 +1042,31 @@ export class LocalAudioEngine {
     return this.decks;
   }
 
+  private clearIdleSuspend(): void {
+    if (this.idleSuspendTimer !== null) {
+      globalThis.clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  /**
+   * Suspends the AudioContext after ~30s of silence so the audio thread costs no CPU while idle.
+   * Resumes automatically on play/resume/loadAndPlay.
+   */
+  private scheduleIdleSuspend(): void {
+    this.clearIdleSuspend();
+    this.idleSuspendTimer = globalThis.setTimeout(() => {
+      this.idleSuspendTimer = null;
+      const ctx = this.ctx;
+      if (!ctx || ctx.state !== 'running' || !this.decks) return;
+      const active = this.decks[this.activeDeckId];
+      const standby = this.decks[this.activeDeckId === 'A' ? 'B' : 'A'];
+      if (!active.el.paused || active.el.ended) return;
+      if (standby.sessionId !== 0 && !standby.el.paused) return;
+      void ctx.suspend().catch(() => undefined);
+    }, 30_000);
+  }
+
   private clearTimer(ref: 'pauseTimer' | 'crossfadeCleanupTimer' | 'recoveryTimer'): void {
     const id = this[ref];
     if (id !== null) {
@@ -1466,6 +1492,7 @@ export class LocalAudioEngine {
   async loadAndPlay(streamUrl: string, options: LoadAndPlayOptions = {}): Promise<void> {
     const sessionId = ++this.playbackSessionId;
     this.activeSessionId = sessionId;
+    this.clearIdleSuspend();
     this.clearTimer('pauseTimer');
     this.clearTimer('recoveryTimer');
     this.clearBufferingDebounce();
@@ -1642,6 +1669,7 @@ export class LocalAudioEngine {
     this.pendingDeviceChangeRecovery = false;
     this.recoveryInFlight = null;
     this.stop();
+    this.clearIdleSuspend();
     this.detachDeviceRecoveryListeners();
     if (this.decks) {
       for (const deck of [this.decks.A, this.decks.B]) {
@@ -1702,14 +1730,17 @@ export class LocalAudioEngine {
         this.pauseTimer = null;
         if (capturedSessionId !== this.activeSessionId) return;
         active.el.pause();
+        this.scheduleIdleSuspend();
       }, 185);
     } else {
       active.el.pause();
+      this.scheduleIdleSuspend();
     }
   }
 
   async resume(): Promise<void> {
     if (!this.decks) return;
+    this.clearIdleSuspend();
     const active = this.getActiveDeck();
     const capturedSessionId = this.activeSessionId;
     this.clearTimer('pauseTimer');
@@ -1733,6 +1764,7 @@ export class LocalAudioEngine {
   stop(): void {
     ++this.playbackSessionId;
     this.activeSessionId = 0;
+    this.scheduleIdleSuspend();
     this.clearTimer('pauseTimer');
     this.clearTimer('recoveryTimer');
     this.clearBufferingDebounce();

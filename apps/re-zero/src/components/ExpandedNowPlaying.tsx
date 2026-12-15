@@ -48,6 +48,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const skipTrack = usePlayerStore((s) => s.skipTrack);
   const previousTrack = usePlayerStore((s) => s.previousTrack);
   const seekTo = usePlayerStore((s) => s.seekTo);
+  const setScrubbing = usePlayerStore((s) => s.setScrubbing);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const cycleLoop = usePlayerStore((s) => s.cycleLoop);
   const shuffleQueue = usePlayerStore((s) => s.shuffleQueue);
@@ -57,6 +58,10 @@ export const ExpandedNowPlaying: React.FC = () => {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
 
   const [eqOpen, setEqOpen] = useState(false);
+  const [seekPreviewMs, setSeekPreviewMs] = useState<number | null>(null);
+  const seekPreviewRef = useRef<number | null>(null);
+  const seekCommitTimerRef = useRef<number | null>(null);
+  const seekHeldRef = useRef(false);
   const lastAudibleVolumeRef = useRef(100);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
@@ -117,6 +122,54 @@ export const ExpandedNowPlaying: React.FC = () => {
 
   const progressPercent =
     durationMs > 0 ? Math.max(0, Math.min(100, (displayPositionMs / durationMs) * 100)) : 0;
+  const shownPositionMs = seekPreviewMs ?? displayPositionMs;
+  const shownProgressPercent =
+    durationMs > 0 ? Math.max(0, Math.min(100, (shownPositionMs / durationMs) * 100)) : 0;
+
+  // Seek once on release: dragging only moves the visual handle/time label.
+  const clearSeekCommitTimer = () => {
+    if (seekCommitTimerRef.current !== null) {
+      window.clearTimeout(seekCommitTimerRef.current);
+      seekCommitTimerRef.current = null;
+    }
+  };
+
+  const commitPendingSeek = (valueOverride?: number) => {
+    clearSeekCommitTimer();
+    const raw = valueOverride ?? seekPreviewRef.current;
+    seekPreviewRef.current = null;
+    setSeekPreviewMs(null);
+    if (raw === null || !Number.isFinite(raw)) {
+      setScrubbing(false);
+      return;
+    }
+    void seekTo(raw);
+  };
+
+  const handleSeekInput = (value: number) => {
+    if (!Number.isFinite(value)) return;
+    seekPreviewRef.current = value;
+    setSeekPreviewMs(value);
+    setScrubbing(true, value);
+    clearSeekCommitTimer();
+    // Keyboard/wheel style changes (no pointer hold) commit after 150 ms of quiet.
+    if (!seekHeldRef.current) {
+      seekCommitTimerRef.current = window.setTimeout(() => {
+        seekCommitTimerRef.current = null;
+        if (!seekHeldRef.current) commitPendingSeek();
+      }, 150);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (seekCommitTimerRef.current !== null) {
+        window.clearTimeout(seekCommitTimerRef.current);
+        seekCommitTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const volume = player.volume;
   const handleToggleMute = () => {
     if (volume > 0) {
@@ -257,22 +310,40 @@ export const ExpandedNowPlaying: React.FC = () => {
                       <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.1] dark:bg-white/[0.14]">
                         <div
                           className="h-full rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
-                          style={{ width: `${track.isStream ? 100 : progressPercent}%` }}
+                          style={{ width: `${track.isStream ? 100 : shownProgressPercent}%` }}
                         />
                       </div>
                       <input
                         type="range"
                         min={0}
                         max={Math.max(1, durationMs)}
-                        value={Math.min(displayPositionMs, durationMs)}
+                        value={Math.min(shownPositionMs, durationMs)}
                         disabled={track.isStream || !track.isSeekable}
-                        onChange={(e) => void seekTo(Number(e.target.value))}
+                        onPointerDown={() => {
+                          seekHeldRef.current = true;
+                        }}
+                        onPointerUp={(e) => {
+                          if (!seekHeldRef.current) return;
+                          seekHeldRef.current = false;
+                          commitPendingSeek(Number(e.currentTarget.value));
+                        }}
+                        onPointerCancel={(e) => {
+                          if (!seekHeldRef.current) return;
+                          seekHeldRef.current = false;
+                          commitPendingSeek(Number(e.currentTarget.value));
+                        }}
+                        onKeyUp={() => {
+                          if (!seekHeldRef.current && seekPreviewRef.current !== null) {
+                            commitPendingSeek();
+                          }
+                        }}
+                        onChange={(e) => handleSeekInput(Number(e.target.value))}
                         aria-label="Seek track position"
                         className="rz-range relative z-10 w-full"
                       />
                     </div>
                     <div className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
-                      <span>{track.isStream ? 'LIVE' : formatTime(displayPositionMs)}</span>
+                      <span>{track.isStream ? 'LIVE' : formatTime(shownPositionMs)}</span>
                       <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
                     </div>
                   </div>

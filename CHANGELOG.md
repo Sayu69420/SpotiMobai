@@ -2,6 +2,16 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.4-android / PC] - 2026-12-16
+
+### CPU Optimization (PC + Android)
+- **Seek once on release:** the Now Playing seek bar now only moves the visual handle while dragging and makes one audio seek when released. Keyboard/wheel changes combine into one seek after 150 ms. This removes the CPU spike from dragging through the song.
+- **Water wave capped at 30 FPS** and paused when scrolled out of view.
+- **Idle AudioContext suspend:** the Web Audio context suspends after 30 s of pause/stop and resumes on play.
+- See `PROGRESS.md` for findings, remaining items and the profiling that still needs a packaged Windows run.
+
+---
+
 ## [2.0.3-android] - 2026-12-16
 
 ### Android Feature Parity
