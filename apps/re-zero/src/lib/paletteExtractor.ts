@@ -348,10 +348,86 @@ export function buildThemeFromImagePalette(
   };
 }
 
+interface PaletteWorkerResponse {
+  id: number;
+  palette?: ExtractedPalette;
+  error?: string;
+}
+
+let paletteWorker: Worker | null = null;
+let paletteWorkerId = 0;
+const palettePending = new Map<
+  number,
+  { resolve: (palette: ExtractedPalette) => void; reject: (error: Error) => void }
+>();
+
+function getPaletteWorker(): Worker | null {
+  if (typeof Worker === 'undefined') return null;
+  if (paletteWorker) return paletteWorker;
+  try {
+    paletteWorker = new Worker(new URL('../workers/paletteWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    paletteWorker.onmessage = (event: MessageEvent<PaletteWorkerResponse>) => {
+      const pending = palettePending.get(event.data.id);
+      if (!pending) return;
+      palettePending.delete(event.data.id);
+      if (event.data.palette) pending.resolve(event.data.palette);
+      else pending.reject(new Error(event.data.error || 'Palette extraction failed'));
+    };
+    paletteWorker.onerror = () => {
+      for (const pending of palettePending.values()) {
+        pending.reject(new Error('Palette worker error'));
+      }
+      palettePending.clear();
+      paletteWorker?.terminate();
+      paletteWorker = null;
+    };
+    return paletteWorker;
+  } catch {
+    paletteWorker = null;
+    return null;
+  }
+}
+
+function extractPaletteInWorker(
+  worker: Worker,
+  dataUrl: string,
+  preferDark?: boolean,
+): Promise<ExtractedPalette> {
+  const id = paletteWorkerId++;
+  return new Promise((resolve, reject) => {
+    palettePending.set(id, { resolve, reject });
+    try {
+      worker.postMessage({ id, dataUrl, preferDark });
+    } catch (err) {
+      palettePending.delete(id);
+      reject(err instanceof Error ? err : new Error('Palette worker post failed'));
+    }
+  });
+}
+
 /**
  * Browser helper: downscales a data URL onto a 64×64 canvas and runs k-means palette sync.
+ * Uses a Web Worker when available so decoding and k-means never block the UI thread;
+ * falls back to the main-thread canvas path when workers or OffscreenCanvas are missing.
  */
 export async function extractPaletteFromDataUrl(
+  dataUrl: string,
+  preferDark?: boolean,
+): Promise<ExtractedPalette> {
+  const worker = getPaletteWorker();
+  if (worker && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function') {
+    try {
+      return await extractPaletteInWorker(worker, dataUrl, preferDark);
+    } catch {
+      // Fall through to the main-thread path.
+    }
+  }
+  return extractPaletteFromDataUrlOnMainThread(dataUrl, preferDark);
+}
+
+function extractPaletteFromDataUrlOnMainThread(
   dataUrl: string,
   preferDark?: boolean,
 ): Promise<ExtractedPalette> {
