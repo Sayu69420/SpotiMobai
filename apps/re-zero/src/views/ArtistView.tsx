@@ -8,6 +8,7 @@ import { ArrowLeft, Disc3, Play, RefreshCw, Shuffle, UserRound } from 'lucide-re
 import { ArtworkImage } from '@/components/ArtworkImage';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualList } from '@/components/VirtualList';
 import { apiClient } from '@/lib/apiClient';
 import {
   DEFAULT_PASTEL_THEME,
@@ -418,8 +419,11 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
             )}
           </div>
 
-          <div className="flex shrink-0 flex-col gap-0.5">
-            {sortedItems.map((item, idx) => {
+          <VirtualList
+            items={sortedItems}
+            itemHeight={58}
+            getKey={(item) => item.track.identifier}
+            renderItem={(item, idx) => {
               const parts: string[] = [];
               if (item.viewCount !== null && item.viewCount > 0) {
                 parts.push(`${formatCompactNumber(item.viewCount)} plays`);
@@ -432,7 +436,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
               }
               return (
                 <TrackRow
-                  key={item.track.identifier}
                   track={item.track}
                   index={idx}
                   isCurrent={currentTrackId === item.track.identifier}
@@ -440,8 +443,8 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                   onPlayNow={() => void playTrack(item.track, 'now')}
                 />
               );
-            })}
-          </div>
+            }}
+          />
 
           {/* Albums / Releases (only rendered when real releases exist) */}
           {profile.releases.length > 0 && (

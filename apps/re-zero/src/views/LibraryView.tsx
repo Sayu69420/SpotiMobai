@@ -37,6 +37,7 @@ import likedCoverImg from '@/assets/liked-cover.png';
 import { ArtworkImage } from '@/components/ArtworkImage';
 import { SolidDatabaseIcon } from '@/components/SolidIcons';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualList } from '@/components/VirtualList';
 import { formatDurationSummary, formatFileSize } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -535,17 +536,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-0.5 pb-6">
-                  {filteredFavorites.map((track, idx) => (
+                <VirtualList
+                  items={filteredFavorites}
+                  itemHeight={58}
+                  getKey={(track) => track.identifier}
+                  renderItem={(track, idx) => (
                     <TrackRow
-                      key={track.identifier}
                       track={track}
                       index={idx}
                       isCurrent={currentTrackId === track.identifier}
                       onPlayNow={() => void playTrack(track, 'now')}
                     />
-                  ))}
-                </div>
+                  )}
+                />
               )}
             </div>
           </>
@@ -604,18 +607,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-0.5 pb-6">
-                  {cachedTracks.map((track, idx) => (
+                <VirtualList
+                  items={cachedTracks}
+                  itemHeight={58}
+                  getKey={(track) => track.cacheKey}
+                  renderItem={(track, idx) => (
                     <TrackRow
-                      key={track.cacheKey}
                       track={track}
                       index={idx}
                       isCurrent={currentTrackId === track.identifier}
                       subtitleExtra={formatFileSize(track.sizeBytes)}
                       onPlayNow={() => void playTrack(track, 'now')}
                     />
-                  ))}
-                </div>
+                  )}
+                />
               )}
             </div>
           </>
