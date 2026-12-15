@@ -3,7 +3,7 @@
   "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Spotibai — Standalone Windows desktop music player & in-process multi-source audio engine monorepo",
+  "description": "SpotiMobai — Standalone Windows desktop music player & in-process multi-source audio engine monorepo",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -22,7 +22,11 @@
     "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run typecheck && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
     "test": "tsx scripts/run-tests.ts",
     "bench": "tsx scripts/bench.ts",
-    "stress": "tsx scripts/stress-test.ts"
+    "stress": "tsx scripts/stress-test.ts",
+    "dev:mobile": "npm --workspace=@kaijin-re-zero/re-zero run dev:renderer",
+    "test:mobile": "node scripts/mobile-smoke.mjs",
+    "icons:android": "node scripts/mobile-icons.mjs",
+    "build:android": "npm --workspace=@kaijin-re-zero/droid run build:apk"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

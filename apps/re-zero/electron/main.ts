@@ -572,7 +572,7 @@ function createMainWindow(forceShow = false): BrowserWindow {
           hasShadow: true,
         }),
     show: false,
-    title: 'Spotibai',
+    title: 'SpotiMobai',
     icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

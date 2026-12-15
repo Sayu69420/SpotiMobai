@@ -44,7 +44,7 @@ export function createSplashWindow(options: CreateSplashWindowOptions): BrowserW
     center: true,
     skipTaskbar: false,
     show: false,
-    title: 'Spotibai',
+    title: 'SpotiMobai',
     icon: options.iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

@@ -101,8 +101,8 @@ export class TrayController {
 
     const cleanTitle = this.state.trackTitle ? stripEmojis(this.state.trackTitle) : '';
     const statusLine = this.state.connected
-      ? 'Spotibai — Ready'
-      : 'Spotibai — Offline';
+      ? 'SpotiMobai — Ready'
+      : 'SpotiMobai — Offline';
     const tooltip = cleanTitle
       ? `${statusLine}\n${this.state.playing ? 'Now Playing: ' : 'Paused: '}${cleanTitle}`
       : statusLine;
@@ -143,12 +143,12 @@ export class TrayController {
         click: () => this.callbacks.onToggleMiniMode(),
       },
       {
-        label: 'Show / Hide Spotibai',
+        label: 'Show / Hide SpotiMobai',
         click: () => this.callbacks.onToggleWindow(),
       },
       { type: 'separator' },
       {
-        label: 'Quit Spotibai',
+        label: 'Quit SpotiMobai',
         click: () => this.callbacks.onQuit(),
       },
     ]);

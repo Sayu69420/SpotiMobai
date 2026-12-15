@@ -4,7 +4,7 @@
   "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Spotibai — Minimalist Windows desktop music client for Kaijin",
+  "description": "SpotiMobai — Minimalist Windows desktop music client for Kaijin",
   "author": "Kaijin & Spotibai",
   "main": "dist-electron/main.cjs",
   "scripts": {

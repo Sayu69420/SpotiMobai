@@ -19,7 +19,7 @@ extraResources:
 asar: true
 win:
   icon: resources/icon.ico
-  artifactName: Spotibai-${version}-${arch}.${ext}
+  artifactName: SpotiMobai-${version}-${arch}.${ext}
   signAndEditExecutable: true
   target:
     - target: nsis
@@ -35,8 +35,8 @@ nsis:
   deleteAppDataOnUninstall: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Spotibai
+  shortcutName: SpotiMobai
   installerIcon: resources/icon.ico
   uninstallerIcon: resources/icon.ico
 portable:
-  artifactName: Spotibai-Portable-${version}.exe
+  artifactName: SpotiMobai-Portable-${version}.exe

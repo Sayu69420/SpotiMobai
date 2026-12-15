@@ -30,7 +30,7 @@ export const ThemePreviewCard: React.FC<ThemePreviewCardProps> = ({
           : 'border-black/[0.08] bg-black/[0.015] hover:border-black/20 hover:bg-black/[0.03] dark:border-white/[0.08] dark:bg-white/[0.02] dark:hover:border-white/20 dark:hover:bg-white/[0.05]'
       }`}
     >
-      {/* Mini Spotibai Window Preview */}
+      {/* Mini SpotiMobai Window Preview */}
       <div
         className="relative mb-2.5 h-[78px] w-full overflow-hidden rounded-xl border p-1.5"
         style={{

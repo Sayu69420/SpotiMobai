@@ -93,7 +93,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         e.preventDefault();
         openTrackContextMenu(track, e.clientX, e.clientY);
       }}
-      className={`group flex items-center gap-3 rounded-2xl px-2.5 py-2 transition-colors ${
+      className={`rz-track-row group flex items-center gap-3 rounded-2xl px-2.5 py-2 transition-colors ${
         isCurrent
           ? 'bg-black/[0.045] dark:bg-white/[0.07]'
           : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.05]'

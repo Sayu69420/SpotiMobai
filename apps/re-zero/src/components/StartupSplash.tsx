@@ -242,7 +242,7 @@ export const StartupSplash: React.FC = () => {
           type="button"
           onClick={handleAbort}
           title="Cancel & Quit"
-          aria-label="Cancel launch and quit Spotibai"
+          aria-label="Cancel launch and quit SpotiMobai"
           className={`app-no-drag absolute top-2.5 right-2.5 z-20 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[#6E6E73] transition-[opacity,background-color,color] duration-150 hover:bg-black/[0.08] hover:text-[#111111] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/30 dark:text-[#9898A2] dark:hover:bg-white/[0.1] dark:hover:text-white dark:focus-visible:ring-white/35 ${
             isInteractiveError
               ? 'opacity-80 hover:opacity-100'
@@ -281,7 +281,7 @@ export const StartupSplash: React.FC = () => {
               </div>
 
               <h1 className="mt-3.5 text-[18px] font-bold tracking-[-0.02em] text-[#111111] dark:text-[#F5F5F7]">
-                Spotibai
+                SpotiMobai
               </h1>
             </div>
 
@@ -341,7 +341,7 @@ export const StartupSplash: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h1 className="text-[15.5px] font-bold leading-tight tracking-[-0.02em] text-[#111111] dark:text-[#F5F5F7]">
-                  Spotibai
+                  SpotiMobai
                 </h1>
                 <p
                   className={`mt-0.5 flex items-center gap-1.5 text-[11.5px] font-semibold ${

@@ -130,8 +130,57 @@ function safeParseResponse<T>(schema: z.ZodType<T> | undefined, data: unknown, e
   if (result.success) {
     return result.data;
   }
-  console.warn(`[Spotibai API] Schema validation warning on ${endpoint}:`, result.error.issues);
+  console.warn(`[SpotiMobai API] Schema validation warning on ${endpoint}:`, result.error.issues);
   return data as T;
+}
+
+export interface ApiTransportRequest {
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  endpoint: string;
+  query?: Record<string, string | number | boolean | undefined | null>;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+export type ApiTransport = (request: ApiTransportRequest) => Promise<unknown>;
+
+let apiTransport: ApiTransport | null = null;
+
+/**
+ * Installs an in-process transport (used by the Android/mobile engine) that replaces
+ * HTTP `fetch` calls to the Kaijin bridge. Pass `null` to restore the default fetch transport.
+ */
+export function setApiTransport(transport: ApiTransport | null): void {
+  apiTransport = transport;
+}
+
+export function getApiTransport(): ApiTransport | null {
+  return apiTransport;
+}
+
+interface TransportErrorLike {
+  name?: string;
+  status?: number;
+  code?: string;
+  message?: string;
+  details?: unknown;
+}
+
+function mapTransportError(err: unknown): unknown {
+  if (err instanceof ApiClientError) return err;
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
+    return err;
+  }
+  const e = err as TransportErrorLike | null;
+  if (e && typeof e === 'object' && typeof e.status === 'number' && typeof e.code === 'string') {
+    return new ApiClientError(e.status, e.code, e.message ?? 'Request failed', e.details);
+  }
+  if (e && typeof e === 'object' && e.name === 'AbortError') return err;
+  return new ApiClientError(
+    0,
+    'ENGINE_ERROR',
+    e?.message || 'Mobile engine request failed',
+  );
 }
 
 export class KaijinApiClient {
@@ -214,6 +263,21 @@ export class KaijinApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions<T> = {}): Promise<T> {
+    if (apiTransport) {
+      try {
+        const data = await apiTransport({
+          method: options.method ?? 'GET',
+          endpoint,
+          query: options.query,
+          body: options.body,
+          signal: options.signal,
+        });
+        return safeParseResponse(options.schema, data, endpoint);
+      } catch (err) {
+        throw mapTransportError(err);
+      }
+    }
+
     const url = new URL(`${this.baseUrl}${endpoint}`);
     if (options.query) {
       for (const [key, value] of Object.entries(options.query)) {
@@ -583,6 +647,14 @@ export class KaijinApiClient {
   }
 
   commitListeningBeacon(payload: ListeningCommitRequest): boolean {
+    if (apiTransport) {
+      // In-process mobile engine: dispatch directly. The engine persists synchronously
+      // before its first await, so this is safe to fire during pagehide/beforeunload.
+      void this.request('/api/history/commit', { method: 'POST', body: payload }).catch(
+        () => undefined,
+      );
+      return true;
+    }
     if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
       return false;
     }
@@ -605,6 +677,10 @@ export class KaijinApiClient {
   }
 
   savePlaybackSessionBeacon(session: PlaybackSession): boolean {
+    if (apiTransport) {
+      void this.request('/api/session', { method: 'PUT', body: session }).catch(() => undefined);
+      return true;
+    }
     if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
       return false;
     }

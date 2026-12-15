@@ -59,6 +59,7 @@ import {
   type SettingsSectionId,
 } from '@/lib/settingsSearch';
 import { socketClient } from '@/lib/socketClient';
+import { isMobileRuntime } from '@/mobile/mode';
 import {
   DEFAULT_CUSTOM_BACKGROUND,
   DEFAULT_PREFS,
@@ -318,7 +319,15 @@ interface SettingsViewProps {
   initialSection?: SettingsSectionId;
 }
 
+/** Desktop-only settings sections that are hidden in the Android / mobile shell. */
+const MOBILE_HIDDEN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
+  'shortcuts',
+  'desktop',
+  'remote',
+]);
+
 export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) => {
+  const [mobile] = useState(() => isMobileRuntime());
   const preferences = useConnectionStore((s) => s.preferences);
   const status = useConnectionStore((s) => s.status);
   const lastError = useConnectionStore((s) => s.lastError);
@@ -351,7 +360,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [bgUploading, setBgUploading] = useState(false);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    initialSection ?? 'playback',
+    initialSection && !(mobile && MOBILE_HIDDEN_SECTIONS.has(initialSection))
+      ? initialSection
+      : 'playback',
   );
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -370,10 +381,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [ytDlpFeedback, setYtDlpFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (initialSection) {
+    if (initialSection && !(mobile && MOBILE_HIDDEN_SECTIONS.has(initialSection))) {
       setActiveSection(initialSection);
     }
-  }, [initialSection]);
+  }, [initialSection, mobile]);
 
   useEffect(() => {
     if (audioEngineStatus) {
@@ -416,7 +427,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [defaultMusicDir, setDefaultMusicDir] = useState<string>('');
 
-  const filteredGroups = useMemo(() => filterSettingsNav(searchQuery), [searchQuery]);
+  const filteredGroups = useMemo(() => {
+    const groups = filterSettingsNav(searchQuery);
+    if (!mobile) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => !MOBILE_HIDDEN_SECTIONS.has(item.id)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [searchQuery, mobile]);
+
+  const mobileSectionItems = useMemo(
+    () => filteredGroups.flatMap((group) => group.items),
+    [filteredGroups],
+  );
 
   // Keep activeSection visible when search narrows the list
   useEffect(() => {
@@ -623,7 +648,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handlePickMusicFolder = async () => {
     if (!window.reZero?.pickMusicFolder) {
-      pushToast('warning', 'Native folder picker is available in the Spotibai desktop app');
+      pushToast('warning', 'Native folder picker is available in the SpotiMobai desktop app');
       return;
     }
     const picked = await window.reZero.pickMusicFolder();
@@ -701,7 +726,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handleOpenCacheFolder = async () => {
     if (!window.reZero?.openCacheFolder) {
-      pushToast('warning', 'Cache folder can only be opened in the Spotibai desktop app');
+      pushToast('warning', 'Cache folder can only be opened in the SpotiMobai desktop app');
       return;
     }
     const ok = await window.reZero.openCacheFolder();
@@ -1057,9 +1082,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden">
+    <div className="rz-settings-root flex h-full min-h-0 w-full overflow-hidden">
       {/* Left Split-Pane Navigation Sidebar */}
-      <aside className="flex w-[236px] shrink-0 flex-col border-r border-black/[0.06] bg-black/[0.015] p-3.5 dark:border-white/[0.07] dark:bg-white/[0.015]">
+      <aside className="rz-settings-sidebar flex w-[236px] shrink-0 flex-col border-r border-black/[0.06] bg-black/[0.015] p-3.5 dark:border-white/[0.07] dark:bg-white/[0.015]">
         {/* Search settings input */}
         <div className="relative mb-3">
           <Search
@@ -1144,7 +1169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
             <span className={`h-2 w-2 shrink-0 rounded-full ${statusPill.dot}`} />
             <div className="min-w-0">
               <p className="truncate text-[12px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                Spotibai
+                SpotiMobai
               </p>
               <p className="truncate text-[10.5px] text-[#6E6E73] dark:text-[#98989F]">
                 Kaijin • {statusPill.text}
@@ -1159,8 +1184,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
       {/* Right Detail Pane */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Mobile: compact searchable section picker replacing the split-pane sidebar */}
+        {mobile && (
+          <div className="rz-settings-mobile-nav shrink-0 border-b border-black/[0.06] px-3 pb-2.5 pt-3 dark:border-white/[0.07]">
+            <div className="relative mb-2">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73] dark:text-[#98989F]"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search settings..."
+                aria-label="Search settings"
+                className="h-9 w-full rounded-xl border border-black/[0.07] bg-black/[0.04] pl-8 pr-8 text-[13px] text-[#111111] placeholder:text-[#6E6E73] outline-none transition focus:border-black/25 focus:bg-white dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:placeholder:text-[#98989F] dark:focus:border-white/25 dark:focus:bg-[#1E1E22]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-[#6E6E73] hover:text-[#111111] dark:text-[#98989F] dark:hover:text-white"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+              {mobileSectionItems.map((item) => {
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveSection(item.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
+                      active
+                        ? 'bg-[#111111] text-white dark:bg-[#F5F5F7] dark:text-[#111111]'
+                        : 'bg-black/[0.045] text-[#55555B] dark:bg-white/[0.07] dark:text-[#A1A1AA]'
+                    }`}
+                  >
+                    {renderSectionIcon(item.id)}
+                    {item.title}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Sticky Detail Header */}
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-black/[0.05] px-8 py-5 dark:border-white/[0.06]">
+        <div className="rz-settings-header flex shrink-0 items-start justify-between gap-4 border-b border-black/[0.05] px-8 py-5 dark:border-white/[0.06]">
           <div>
             <h1 className="text-[20px] font-bold tracking-tight text-[#111111] dark:text-[#F5F5F7]">
               {activeMeta.title}
@@ -1181,7 +1256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
         </div>
 
         {/* Scrollable Detail Content */}
-        <div className="rz-scroll flex-1 overflow-y-auto px-8 py-6">
+        <div className="rz-settings-scroll rz-scroll flex-1 overflow-y-auto px-8 py-6">
           <LiquidMorphView
             morphKey={activeSection}
             intensity="standard"
@@ -1464,7 +1539,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   checked={preferences.globalMediaKeysEnabled}
                   onChange={(v) => void applyHotkeysConfig(preferences.hotkeys, v)}
                   label="Enable Global Media Shortcuts"
-                  description="Control Spotibai even while gaming or focused in other apps."
+                  description="Control SpotiMobai even while gaming or focused in other apps."
                 />
 
                 <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
@@ -1652,7 +1727,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         Custom Background & Auto Color Sync
                       </p>
                       <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                        Upload an image (PNG, JPEG, WebP, GIF up to 15 MB). Spotibai extracts a matching WCAG AA palette automatically.
+                        Upload an image (PNG, JPEG, WebP, GIF up to 15 MB). SpotiMobai extracts a matching WCAG AA palette automatically.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1854,14 +1929,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     checked={preferences.autoGamingMode ?? true}
                     onChange={(v) => void updatePreferences({ autoGamingMode: v })}
                     label="Auto Low-Power Gaming Mode"
-                    description="Pause UI animations, ambient blur, and background timers when Spotibai is unfocused or minimized — audio stays glitch-free."
+                    description="Pause UI animations, ambient blur, and background timers when SpotiMobai is unfocused or minimized — audio stays glitch-free."
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
                     checked={preferences.minimizeToTray}
                     onChange={(v) => void updatePreferences({ minimizeToTray: v })}
                     label="Minimize to tray on close"
-                    description="Keep Spotibai running in the Windows system tray when closing the window."
+                    description="Keep SpotiMobai running in the Windows system tray when closing the window."
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
@@ -2312,7 +2387,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     disabled={remoteBusy || status !== 'connected'}
                     onChange={(v) => void handleToggleRemote(v)}
                     label="LAN Mobile Remote"
-                    description="Control Spotibai from your phone on the same Wi-Fi network."
+                    description="Control SpotiMobai from your phone on the same Wi-Fi network."
                   />
 
                   {remoteStatus?.enabled && (
@@ -2677,7 +2752,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               <div className={`${cardCls} flex flex-col gap-4`}>
                 <div>
                   <p className="text-[16px] font-bold text-[#111111] dark:text-[#F5F5F7]">
-                    Spotibai Desktop
+                    SpotiMobai Desktop
                   </p>
                   <p className="mt-1 text-[12.5px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
                     Minimalist Windows desktop music client powered by an in-process Kaijin audio

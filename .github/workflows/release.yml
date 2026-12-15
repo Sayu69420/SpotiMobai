@@ -44,6 +44,6 @@ jobs:
           generate_release_notes: true
           body_path: CHANGELOG.md
           files: |
-            dist/Spotibai-*-x64.exe
-            dist/Spotibai-Portable-*.exe
+            dist/SpotiMobai-*-x64.exe
+            dist/SpotiMobai-Portable-*.exe
             dist/SHA256SUMS.txt

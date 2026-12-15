@@ -405,8 +405,8 @@ export const HomeView: React.FC = () => {
     (!dailyMix || dailyMix.tracks.length === 0);
 
   return (
-    <div className="rz-scroll h-full overflow-y-auto px-8 py-7">
-      <div className="mx-auto flex max-w-[1280px] flex-col gap-9 pb-10">
+    <div className="rz-home-scroll rz-scroll h-full overflow-y-auto px-8 py-7">
+      <div className="rz-home-inner mx-auto flex max-w-[1280px] flex-col gap-9 pb-10">
         {/* Offline / Auth notice banner when local bridge isn't connected */}
         {status === 'unauthorized' && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-black/[0.06] bg-black/[0.03] px-5 py-4 dark:border-white/[0.08] dark:bg-white/[0.04]">

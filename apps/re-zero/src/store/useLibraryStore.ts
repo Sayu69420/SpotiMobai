@@ -69,7 +69,7 @@ interface LibraryState {
   dismissTrack: (track: Track) => Promise<boolean>;
 }
 
-const HOME_CACHE_STORAGE_KEY = 'spotibai-home-cache-v1';
+const HOME_CACHE_STORAGE_KEY = 'SpotiMobai-home-cache-v1';
 
 interface HomeLibraryCacheSnapshot {
   history: HistoryEntry[];

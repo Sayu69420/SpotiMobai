@@ -17,7 +17,7 @@ export type SupportedMediaSessionAction = (typeof MEDIA_SESSION_ACTIONS)[number]
 
 export const MEDIA_SESSION_ARTWORK_SIZES = ['96x96', '256x256', '512x512'] as const;
 
-export const DEFAULT_MEDIA_SESSION_ALBUM = 'Spotibai';
+export const DEFAULT_MEDIA_SESSION_ALBUM = 'SpotiMobai';
 
 export interface MediaSessionTrackInput {
   title: string;
@@ -215,7 +215,7 @@ export function computeSafePositionState(
 }
 
 /**
- * Maps Spotibai's playback state machine status to Chromium/Windows SMTC `playbackState`.
+ * Maps SpotiMobai's playback state machine status to Chromium/Windows SMTC `playbackState`.
  */
 export function deriveMediaSessionPlaybackState(
   status: PlaybackStatus,

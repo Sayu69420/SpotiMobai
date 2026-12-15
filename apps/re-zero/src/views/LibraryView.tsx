@@ -296,9 +296,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden">
+    <div className="rz-library-root flex h-full min-h-0 overflow-hidden">
       {/* Left Library Sidebar */}
-      <aside className="flex w-[256px] shrink-0 flex-col border-r border-black/[0.06] bg-[#FAFAFB]/70 dark:border-white/[0.08] dark:bg-white/[0.015]">
+      <aside className="rz-library-sidebar flex w-[256px] shrink-0 flex-col border-r border-black/[0.06] bg-[#FAFAFB]/70 dark:border-white/[0.08] dark:bg-white/[0.015]">
         <div className="p-4 pb-2">
           <h2 className="px-2 text-[17px] font-bold tracking-tight text-[#111111] dark:text-[#F5F5F7]">
             Library
@@ -456,7 +456,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </aside>
 
       {/* Right Detail Pane */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="rz-library-detail flex min-w-0 flex-1 flex-col overflow-hidden">
         {activeTab === 'liked' ? (
           <>
             {/* Liked Songs Header */}
@@ -531,7 +531,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     {favorites.length === 0 ? 'No liked songs yet' : 'No matching tracks'}
                   </p>
                   <p className="max-w-[300px] text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    Tap the heart on any track in Spotibai to save it to your Liked Songs library.
+                    Tap the heart on any track in SpotiMobai to save it to your Liked Songs library.
                   </p>
                 </div>
               ) : (

@@ -173,7 +173,7 @@ export const QueueDrawer: React.FC = () => {
           animate={{ opacity: 1, x: 0, width: 350 }}
           exit={{ opacity: 0, x: 36, width: 0 }}
           transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-          className="rz-panel flex shrink-0 flex-col overflow-hidden rounded-[22px] select-none"
+          className="rz-queue-aside rz-panel flex shrink-0 flex-col overflow-hidden rounded-[22px] select-none"
         >
           <div className="flex h-full w-[350px] flex-col">
             {/* Header */}
