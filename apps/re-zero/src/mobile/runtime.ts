@@ -155,6 +155,187 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
   }
 }
 
+// --- Custom background storage (mobile shim: WebView file picker + localStorage) ---
+
+const BG_STORAGE_KEY = 're-zero-custom-background:v1';
+const MAX_BG_BYTES = 15 * 1024 * 1024;
+const MAX_BG_DIM = 2560;
+
+interface StoredBackground {
+  fileName: string;
+  dataUrl: string;
+}
+
+function readStoredBackground(): StoredBackground | null {
+  try {
+    const raw = window.localStorage.getItem(BG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredBackground>;
+    if (typeof parsed.fileName === 'string' && typeof parsed.dataUrl === 'string') {
+      return { fileName: parsed.fileName, dataUrl: parsed.dataUrl };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function detectImageMagic(bytes: Uint8Array): { mime: string; ext: string } | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return { mime: 'image/gif', ext: 'gif' };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  return null;
+}
+
+function hashBackgroundName(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function pickImageFileFromDevice(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    let settled = false;
+    const finish = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      window.setTimeout(() => input.remove(), 0);
+      resolve(file);
+    };
+    input.addEventListener('change', () => {
+      finish(input.files && input.files[0] ? input.files[0] : null);
+    });
+    input.addEventListener('cancel', () => finish(null));
+    input.click();
+  });
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read the image file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not decode the image file.'));
+    img.src = dataUrl;
+  });
+}
+
+async function importBackgroundOnDevice(): Promise<{
+  ok: boolean;
+  canceled?: boolean;
+  error?: string;
+  fileName?: string;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+}> {
+  const file = await pickImageFileFromDevice();
+  if (!file) return { ok: false, canceled: true };
+  if (file.size === 0 || file.size > MAX_BG_BYTES) {
+    return { ok: false, error: 'Image must be between 1 byte and 15 MB.' };
+  }
+  const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const magic = detectImageMagic(headerBytes);
+  if (!magic) {
+    return { ok: false, error: 'Unsupported or invalid image file (PNG, JPEG, WebP, or GIF required).' };
+  }
+  let dataUrl = await fileToDataUrl(file);
+  let finalMime = magic.mime;
+  let finalExt = magic.ext;
+  let width = 0;
+  let height = 0;
+  const img = await loadImageElement(dataUrl);
+  width = img.naturalWidth || img.width;
+  height = img.naturalHeight || img.height;
+
+  const needsResize = Math.max(width, height) > MAX_BG_DIM;
+  const tooBigForStorage = dataUrl.length > 3_500_000;
+  if (magic.ext !== 'gif' && (needsResize || tooBigForStorage)) {
+    const maxDim = needsResize ? MAX_BG_DIM : Math.min(1920, Math.max(width, height) || 1920);
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      if (magic.ext === 'png' && !tooBigForStorage) {
+        dataUrl = canvas.toDataURL('image/png');
+        finalMime = 'image/png';
+        finalExt = 'png';
+      } else {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        finalMime = 'image/jpeg';
+        finalExt = 'jpg';
+      }
+      width = targetW;
+      height = targetH;
+    }
+  }
+
+  if (dataUrl.length > 4_500_000) {
+    return { ok: false, error: 'Image is too large to store on this device. Try a smaller image.' };
+  }
+  const fileName = `bg-${hashBackgroundName(dataUrl)}.${finalExt}`;
+  try {
+    window.localStorage.setItem(BG_STORAGE_KEY, JSON.stringify({ fileName, dataUrl }));
+  } catch {
+    return { ok: false, error: 'Not enough storage on this device for the background image.' };
+  }
+  return {
+    ok: true,
+    fileName,
+    dataUrl,
+    width,
+    height,
+  };
+}
+
 function createReZeroShim(): ReZeroElectronApi {
   const noopUnsub = () => () => undefined;
   const shim: ReZeroElectronApi = {
@@ -191,6 +372,22 @@ function createReZeroShim(): ReZeroElectronApi {
         return theme;
       },
     },
+    backgrounds: {
+      pickAndImport: () => importBackgroundOnDevice(),
+      readDataUrl: async (fileName) => {
+        const stored = readStoredBackground();
+        if (!stored || stored.fileName !== fileName) return null;
+        return stored.dataUrl;
+      },
+      clear: async () => {
+        try {
+          window.localStorage.removeItem(BG_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        return true;
+      },
+    },
     backend: {
       getStatus: async () => buildBackendStatus(),
       onStatusChange: noopUnsub,
@@ -216,7 +413,16 @@ function createReZeroShim(): ReZeroElectronApi {
       register: async () => ({ ok: true, failed: [] }),
       onAction: noopUnsub,
     },
-    pickMusicFolder: async () => null,
+    pickMusicFolder: async () => {
+      if (!isNativeCapacitor()) return null;
+      try {
+        const res = await ReZeroNative.pickMusicFolder();
+        if (res?.cancelled) return null;
+        return res?.musicDir ?? null;
+      } catch {
+        return null;
+      }
+    },
     getDefaultMusicDir: async () => DEFAULT_MUSIC_DIR,
     openExternal: async (url) => {
       try {

@@ -74,10 +74,10 @@ or run `gradlew.bat assembleRelease` with your own signing config.
 - **No yt-dlp** on Android: YouTube streams come from the InnerTube/HTML fast path, SoundCloud from
   its public API, and Spotify links are mirrored via YouTube Music. If a track can only be played
   through yt-dlp it will fail with a resolve error instead of falling back.
-- **Local music folder** picking uses Android's document picker only when implemented; the folder
-  path shown in settings is `/storage/emulated/0/Music` and the picker currently returns nothing.
-- Desktop-only settings (global hotkeys, tray, LAN remote, mini player window, custom cache folder)
-  are hidden on mobile; everything else (appearance, playback, sources, Spotify credentials, cache,
-  diagnostics, about) is shared with the desktop UI.
+- **Local music:** use **Search → Local PC → Choose Folder** to pick a folder with Android's system picker. The app scans MP3, FLAC, WAV and OGG files and streams them from the picked folder (title/artist/album/duration are read from tags; embedded cover art is not extracted).
+- **Audio controls:** the Now Playing screen has an **EQ** button (15-band equalizer, presets, Speed & FX, DSP presets) and a volume slider with mute. **Quick Jump** is available from the search button in the mobile header. Custom background upload works in **Settings → Appearance**.
+- Desktop-only settings (global hotkeys, tray, LAN remote, Windows mini player window, opening the
+  cache folder) are hidden on mobile; everything else (appearance, playback, sources, Spotify
+  credentials, cache, diagnostics, about) is shared with the desktop UI.
 - Cleartext HTTP is enabled for the loopback proxy and the WebView's local server; the app only
   talks to `127.0.0.1`/`localhost` and public music APIs over HTTPS.

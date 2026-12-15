@@ -6,6 +6,7 @@ import {
   Loader2,
   Pause,
   Play,
+  Search,
   SkipForward,
 } from 'lucide-react';
 import {
@@ -14,6 +15,7 @@ import {
 } from '@kaijin-re-zero/shared';
 import { AmbientMesh } from '@/components/AmbientMesh';
 import { ArtworkImage } from '@/components/ArtworkImage';
+import { CommandPalette } from '@/components/CommandPalette';
 import { BrandMark } from '@/components/BrandMark';
 import { ExpandedNowPlaying } from '@/components/ExpandedNowPlaying';
 import { LiquidMorphView } from '@/components/LiquidMorph';
@@ -69,6 +71,7 @@ const MobileTopBar: React.FC<{ activeView: string; title: string }> = ({
   const historyIndex = useUiStore((s) => s.historyIndex);
   const goBack = useUiStore((s) => s.goBack);
   const pushRoute = useUiStore((s) => s.pushRoute);
+  const toggleCommandPalette = useUiStore((s) => s.toggleCommandPalette);
   const connectionStatus = useConnectionStore((s) => s.status);
   const engineStatus = useConnectionStore((s) => s.audioEngineStatus);
   const canGoBack = historyIndex > 0;
@@ -118,15 +121,26 @@ const MobileTopBar: React.FC<{ activeView: string; title: string }> = ({
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => pushRoute({ view: 'settings', section: 'sources' })}
-        aria-label={`Engine status: ${statusLabel}`}
-        className="rz-pill flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]"
-      >
-        <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-        <span>{online ? (engineStatus?.state === 'ready' ? 'Ready' : statusLabel) : statusLabel}</span>
-      </button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={toggleCommandPalette}
+          aria-label="Quick Jump"
+          title="Quick Jump"
+          className="rz-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#111111] dark:text-[#F5F5F7]"
+        >
+          <Search size={15} />
+        </button>
+        <button
+          type="button"
+          onClick={() => pushRoute({ view: 'settings', section: 'sources' })}
+          aria-label={`Engine status: ${statusLabel}`}
+          className="rz-pill flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]"
+        >
+          <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+          <span>{online ? (engineStatus?.state === 'ready' ? 'Ready' : statusLabel) : statusLabel}</span>
+        </button>
+      </div>
     </header>
   );
 };
@@ -379,6 +393,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({ routeKey }) => {
 
       <ToastContainer />
       <TrackContextMenu />
+      <CommandPalette />
     </div>
   );
 };

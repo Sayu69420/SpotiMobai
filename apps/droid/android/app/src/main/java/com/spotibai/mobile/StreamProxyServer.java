@@ -1,5 +1,9 @@
 package com.spotibai.mobile;
 
+import android.content.ContentResolver;
+import android.content.Context;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -127,13 +131,15 @@ public class StreamProxyServer {
     private final ExecutorService executor;
     private final StreamResolver resolver;
     private final File cacheDir;
+    private final Context appContext;
     private final Map<String, CachedStream> streamCache = new ConcurrentHashMap<>();
     private final Map<String, File> hlsCache = new ConcurrentHashMap<>();
     private volatile boolean running = true;
 
-    public StreamProxyServer(StreamResolver resolver, File cacheDir) throws IOException {
+    public StreamProxyServer(StreamResolver resolver, File cacheDir, Context context) throws IOException {
         this.resolver = resolver;
         this.cacheDir = cacheDir;
+        this.appContext = context == null ? null : context.getApplicationContext();
         if (!cacheDir.exists()) cacheDir.mkdirs();
         this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -265,6 +271,11 @@ public class StreamProxyServer {
             if (ttl < 30_000L) ttl = 30_000L;
             stream.expiresAt = System.currentTimeMillis() + ttl;
             streamCache.put(cacheKey, new CachedStream(stream));
+        }
+
+        if (stream.url.startsWith("content://") || stream.url.startsWith("file://")) {
+            serveLocalUri(out, stream, range, headOnly);
+            return;
         }
 
         if (stream.isHls || stream.url.toLowerCase(Locale.ROOT).matches(".*\\.m3u8($|\\?.*)")) {
@@ -428,6 +439,111 @@ public class StreamProxyServer {
             long remaining = end - start + 1;
             while (remaining > 0) {
                 int read = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                if (read <= 0) break;
+                out.write(buf, 0, read);
+                remaining -= read;
+            }
+        }
+        out.flush();
+    }
+
+    /** Serves a local music file picked through Android's folder picker (content:// URI). */
+    private void serveLocalUri(
+            OutputStream out,
+            ResolvedStream stream,
+            String range,
+            boolean headOnly)
+            throws IOException {
+        Uri uri = Uri.parse(stream.url);
+        ContentResolver cr = appContext == null ? null : appContext.getContentResolver();
+        if (cr == null) throw new IOException("Content resolver unavailable");
+        long total = -1;
+        try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r")) {
+            if (pfd != null) total = pfd.getStatSize();
+        } catch (Exception e) {
+            total = -1;
+        }
+        String contentType = firstNonEmpty(stream.contentType, cr.getType(uri), "audio/mpeg");
+        if (total < 0) {
+            StringBuilder head = new StringBuilder();
+            head.append("HTTP/1.1 200 OK\r\n");
+            head.append("Access-Control-Allow-Origin: *\r\n");
+            head.append("Access-Control-Expose-Headers: ").append(EXPOSE_HEADERS).append("\r\n");
+            head.append("Cache-Control: no-cache\r\n");
+            appendHeader(head, "Content-Type", contentType);
+            appendMeta(head, stream);
+            head.append("Connection: close\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+            if (headOnly) {
+                out.flush();
+                return;
+            }
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) throw new IOException("Could not open local file");
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            }
+            out.flush();
+            return;
+        }
+        long start = 0;
+        long end = total - 1;
+        int status = 200;
+        if (range != null) {
+            String trimmed = range.trim();
+            if (!trimmed.startsWith("bytes=")) {
+                writeRangeNotSatisfiable(out, total);
+                return;
+            }
+            String spec = trimmed.substring(6);
+            int dash = spec.indexOf('-');
+            try {
+                String startStr = dash >= 0 ? spec.substring(0, dash) : "";
+                String endStr = dash >= 0 ? spec.substring(dash + 1) : "";
+                start = startStr.isEmpty() ? 0 : Long.parseLong(startStr);
+                end = endStr.isEmpty() ? total - 1 : Math.min(total - 1, Long.parseLong(endStr));
+            } catch (NumberFormatException e) {
+                writeRangeNotSatisfiable(out, total);
+                return;
+            }
+            if (start < 0 || start >= total || start > end) {
+                writeRangeNotSatisfiable(out, total);
+                return;
+            }
+            status = 206;
+        }
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(status).append(status == 206 ? " Partial Content" : " OK").append("\r\n");
+        head.append("Access-Control-Allow-Origin: *\r\n");
+        head.append("Access-Control-Expose-Headers: ").append(EXPOSE_HEADERS).append("\r\n");
+        head.append("Cache-Control: no-cache\r\n");
+        appendHeader(head, "Content-Type", contentType);
+        head.append("Accept-Ranges: bytes\r\n");
+        if (status == 206) head.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(total).append("\r\n");
+        head.append("Content-Length: ").append(end - start + 1).append("\r\n");
+        appendMeta(head, stream);
+        head.append("\r\n");
+        out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+        if (headOnly) {
+            out.flush();
+            return;
+        }
+        try (InputStream in = cr.openInputStream(uri)) {
+            if (in == null) throw new IOException("Could not open local file");
+            long toSkip = start;
+            while (toSkip > 0) {
+                long skipped = in.skip(toSkip);
+                if (skipped <= 0) {
+                    if (in.read() == -1) break;
+                    skipped = 1;
+                }
+                toSkip -= skipped;
+            }
+            byte[] buf = new byte[64 * 1024];
+            long remaining = end - start + 1;
+            while (remaining > 0) {
+                int read = in.read(buf, 0, (int) Math.min(buf.length, remaining));
                 if (read <= 0) break;
                 out.write(buf, 0, read);
                 remaining -= read;

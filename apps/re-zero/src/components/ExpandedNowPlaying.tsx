@@ -16,6 +16,8 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   sanitizeArtistName,
@@ -46,6 +48,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const skipTrack = usePlayerStore((s) => s.skipTrack);
   const previousTrack = usePlayerStore((s) => s.previousTrack);
   const seekTo = usePlayerStore((s) => s.seekTo);
+  const setVolume = usePlayerStore((s) => s.setVolume);
   const cycleLoop = usePlayerStore((s) => s.cycleLoop);
   const shuffleQueue = usePlayerStore((s) => s.shuffleQueue);
   const toggleAutoplay = usePlayerStore((s) => s.toggleAutoplay);
@@ -54,6 +57,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
 
   const [eqOpen, setEqOpen] = useState(false);
+  const lastAudibleVolumeRef = useRef(100);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const track = player.currentTrack;
@@ -113,6 +117,15 @@ export const ExpandedNowPlaying: React.FC = () => {
 
   const progressPercent =
     durationMs > 0 ? Math.max(0, Math.min(100, (displayPositionMs / durationMs) * 100)) : 0;
+  const volume = player.volume;
+  const handleToggleMute = () => {
+    if (volume > 0) {
+      lastAudibleVolumeRef.current = volume;
+      void setVolume(0);
+    } else {
+      void setVolume(lastAudibleVolumeRef.current || 100);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -262,6 +275,32 @@ export const ExpandedNowPlaying: React.FC = () => {
                       <span>{track.isStream ? 'LIVE' : formatTime(displayPositionMs)}</span>
                       <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
                     </div>
+                  </div>
+
+                  {/* Volume control */}
+                  <div className="mt-3 flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      aria-label={volume === 0 ? 'Unmute' : 'Mute'}
+                      title={volume === 0 ? 'Unmute' : 'Mute'}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#111111] dark:text-[#98989F] dark:hover:bg-white/[0.09] dark:hover:text-white"
+                    >
+                      {volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={150}
+                      step={1}
+                      value={volume}
+                      onChange={(e) => void setVolume(Number(e.target.value))}
+                      aria-label="Volume"
+                      className="rz-range min-w-0 flex-1"
+                    />
+                    <span className="w-10 shrink-0 text-right text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
+                      {volume}%
+                    </span>
                   </div>
 
                   {/* Primary transport controls */}

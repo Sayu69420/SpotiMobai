@@ -183,6 +183,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   const spotifyConfigured = useConnectionStore(
     (s) => Boolean(s.bridgeSettings?.spotifyConfigured),
   );
+  const updateBridgeSettings = useConnectionStore((s) => s.updateBridgeSettings);
   const pushRoute = useUiStore((s) => s.pushRoute);
 
   const history = useLibraryStore((s) => s.history);
@@ -477,6 +478,17 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     );
   }, [result, instantLibraryMatches]);
 
+  const handleChooseLocalFolder = async () => {
+    if (!window.reZero?.pickMusicFolder) return;
+    const picked = await window.reZero.pickMusicFolder();
+    if (!picked) return;
+    const updated = await updateBridgeSettings({ musicDir: picked });
+    if (updated) {
+      await rescanLocalFiles();
+      await fetchLocalFiles();
+    }
+  };
+
   const handlePlayLocal = (file: LocalAudioFile, mode: 'now' | 'next' | 'end') => {
     void playTrack(localFileToTrack(file), mode);
   };
@@ -606,15 +618,27 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
             </div>
 
             {source === 'local' && (
-              <button
-                type="button"
-                disabled={rescanningLocal}
-                onClick={() => void rescanLocalFiles()}
-                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] disabled:opacity-50 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-              >
-                <RefreshCw size={13} className={rescanningLocal ? 'animate-spin' : ''} />
-                Rescan Folder
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={rescanningLocal}
+                  onClick={() => void rescanLocalFiles()}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] disabled:opacity-50 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                >
+                  <RefreshCw size={13} className={rescanningLocal ? 'animate-spin' : ''} />
+                  Rescan Folder
+                </button>
+                {window.reZero?.pickMusicFolder && (
+                  <button
+                    type="button"
+                    onClick={() => void handleChooseLocalFolder()}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                  >
+                    <FolderOpen size={13} />
+                    Choose Folder
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -653,11 +677,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       : 'No local tracks match your filter'}
                   </p>
                   <p className="max-w-[360px] text-[12.5px] text-[#55555B] dark:text-[#A1A1AA]">
-                    Drop <code className="font-mono">.mp3</code>,{' '}
+                    Choose a folder with <code className="font-mono">.mp3</code>,{' '}
                     <code className="font-mono">.flac</code>,{' '}
                     <code className="font-mono">.wav</code>, or{' '}
-                    <code className="font-mono">.ogg</code> files into your music folder and click
-                    Rescan.
+                    <code className="font-mono">.ogg</code> files and click Rescan.
                   </p>
                 </div>
               ) : (
