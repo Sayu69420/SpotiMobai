@@ -193,6 +193,7 @@ export class LocalAudioEngine {
   private activeFilterPresets: AudioFilterPreset[] = [];
   private pendingEqBands: EqualizerBand[] = [];
   private eqHeadroomDb = 0;
+  private eqBypassed = false;
 
   private speedFx: SpeedFxEngineState = {
     speed: 1.0,
@@ -1701,6 +1702,7 @@ export class LocalAudioEngine {
     this.pitchWorkletNode = null;
     this.eqPreAmpGain = null;
     this.eqFilters = [];
+    this.eqBypassed = false;
     this.reverbDryGain = null;
     this.reverbWetGain = null;
     this.convolverNode = null;
@@ -1820,6 +1822,33 @@ export class LocalAudioEngine {
     this.rampMasterGainTo(this.volumeToGain(this.targetVolume), immediate ? 0 : 0.18);
   }
 
+  /**
+   * When every band is flat, route the signal around the 15 biquad filters so the
+   * audio thread skips them. Rewiring is click-free because both paths have unity gain.
+   */
+  private applyEqBypass(bypass: boolean): void {
+    if (bypass === this.eqBypassed) return;
+    const pre = this.eqPreAmpGain;
+    const first = this.eqFilters[0];
+    const dry = this.reverbDryGain;
+    const conv = this.convolverNode;
+    if (!pre || !first || !dry || !conv) return;
+    try {
+      if (bypass) {
+        pre.disconnect(first);
+        pre.connect(dry);
+        pre.connect(conv);
+      } else {
+        pre.disconnect(dry);
+        pre.disconnect(conv);
+        pre.connect(first);
+      }
+      this.eqBypassed = bypass;
+    } catch {
+      // Keep the previous routing if the graph is mid-teardown.
+    }
+  }
+
   setEqBands(bands: EqualizerBand[]): void {
     this.pendingEqBands = bands;
     const { preAmpDb, preAmpLinear } = computeEqHeadroomDb(bands);
@@ -1830,6 +1859,12 @@ export class LocalAudioEngine {
     }
 
     if (this.eqFilters.length === 0) return;
+
+    const allFlat =
+      bands.length > 0 &&
+      Math.abs(preAmpDb) < 0.01 &&
+      bands.every((b) => Math.abs(bandGainToDb(b.gain)) < 0.01);
+    this.applyEqBypass(allFlat);
     const now = this.ctx?.currentTime ?? 0;
     for (const b of bands) {
       const node = this.eqFilters[b.band];
