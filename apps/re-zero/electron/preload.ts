@@ -71,6 +71,16 @@ const reZeroApi = {
         ipcRenderer.removeListener('window:power-state-changed', listener);
       };
     },
+    getBatteryState: (): Promise<boolean> => ipcRenderer.invoke('power:get-battery-state'),
+    onBatteryStateChange: (cb: (onBattery: boolean) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, onBattery: boolean) => {
+        cb(Boolean(onBattery));
+      };
+      ipcRenderer.on('power:battery-state-changed', listener);
+      return () => {
+        ipcRenderer.removeListener('power:battery-state-changed', listener);
+      };
+    },
     onBeforeQuit: (cb: () => void): (() => void) => {
       const listener = () => cb();
       ipcRenderer.on('app:before-quit', listener);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, session, shell } from 'electron';
 import type {
   AudioEngineStatus,
   DesktopPreferences,
@@ -1282,6 +1282,16 @@ if (!gotSingleInstanceLock) {
   });
 
   void app.whenReady().then(() => {
+    // Efficiency Mode (Automatic): tell the renderer when the machine switches to battery.
+    ipcMain.handle('power:get-battery-state', () => powerMonitor.isOnBatteryPower());
+    const emitBatteryState = (onBattery: boolean): void => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('power:battery-state-changed', onBattery);
+      }
+    };
+    powerMonitor.on('on-battery', () => emitBatteryState(true));
+    powerMonitor.on('on-ac', () => emitBatteryState(false));
+
     session.defaultSession.setPermissionCheckHandler(
       (webContents, permission, requestingOrigin) => {
         const origin = requestingOrigin || webContents?.getURL() || '';

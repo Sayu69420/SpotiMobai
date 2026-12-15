@@ -377,6 +377,10 @@ export class PreferencesStore {
       customBackground: normalizeCustomBackground(stored.customBackground, DEFAULT_CUSTOM_BACKGROUND),
       performanceMode:
         typeof stored.performanceMode === 'boolean' ? stored.performanceMode : false,
+      efficiencyMode:
+        stored.efficiencyMode === 'on' || stored.efficiencyMode === 'auto'
+          ? stored.efficiencyMode
+          : 'off',
       minimizeToTray: typeof stored.minimizeToTray === 'boolean' ? stored.minimizeToTray : false,
       startMinimized: typeof stored.startMinimized === 'boolean' ? stored.startMinimized : false,
       keepBackendRunning:
@@ -464,6 +468,12 @@ export class PreferencesStore {
         typeof patch.performanceMode === 'boolean'
           ? patch.performanceMode
           : current.performanceMode,
+      efficiencyMode:
+        patch.efficiencyMode === 'off' ||
+        patch.efficiencyMode === 'on' ||
+        patch.efficiencyMode === 'auto'
+          ? patch.efficiencyMode
+          : current.efficiencyMode,
       minimizeToTray:
         typeof patch.minimizeToTray === 'boolean'
           ? patch.minimizeToTray

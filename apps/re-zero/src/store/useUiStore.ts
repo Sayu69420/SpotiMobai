@@ -44,6 +44,7 @@ export interface VisualAppearanceConfig {
   textureIntensity: number;
   customBackground: CustomBackgroundConfig;
   performanceMode: boolean;
+  efficiencyActive: boolean;
 }
 
 const DEFAULT_CUSTOM_BG_STATE: CustomBackgroundConfig = {
@@ -89,6 +90,9 @@ export function isGlassTheme(theme: ThemeMode): boolean {
   return theme === 'glass-light' || theme === 'glass-dark';
 }
 
+let domPerformanceMode = false;
+let domEfficiencyActive = false;
+
 export function applyAppearanceToDom(config: Partial<VisualAppearanceConfig>): void {
   const root = document.documentElement;
   if (config.theme !== undefined) {
@@ -113,11 +117,13 @@ export function applyAppearanceToDom(config: Partial<VisualAppearanceConfig>): v
     root.style.setProperty('--rz-tint-opacity', opacity.toFixed(2));
   }
   if (config.performanceMode !== undefined) {
-    if (config.performanceMode) {
-      root.classList.add('rz-perf-mode');
-    } else {
-      root.classList.remove('rz-perf-mode');
-    }
+    domPerformanceMode = config.performanceMode;
+    root.classList.toggle('rz-perf-mode', domPerformanceMode || domEfficiencyActive);
+  }
+  if (config.efficiencyActive !== undefined) {
+    domEfficiencyActive = config.efficiencyActive;
+    root.classList.toggle('rz-efficiency', domEfficiencyActive);
+    root.classList.toggle('rz-perf-mode', domPerformanceMode || domEfficiencyActive);
   }
   if (config.customBackground !== undefined) {
     const bg = config.customBackground;
@@ -167,6 +173,7 @@ interface UiState {
   customBackground: CustomBackgroundConfig;
   customBackgroundDataUrl: string | null;
   performanceMode: boolean;
+  efficiencyActive: boolean;
 
   queueDrawerOpen: boolean;
   expandedNowPlayingOpen: boolean;
@@ -201,6 +208,7 @@ interface UiState {
 
   setIsMiniMode: (mini: boolean) => void;
   setIsLowPowerMode: (lowPower: boolean) => void;
+  setEfficiencyActive: (active: boolean) => void;
   setBackendStatus: (status: BackendBootStatus | null) => void;
 
   setActivePopover: (popover: ActivePopover) => void;
@@ -234,6 +242,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   customBackground: DEFAULT_CUSTOM_BG_STATE,
   customBackgroundDataUrl: null,
   performanceMode: false,
+  efficiencyActive: false,
 
   queueDrawerOpen: false,
   expandedNowPlayingOpen: false,
@@ -330,7 +339,13 @@ export const useUiStore = create<UiState>((set, get) => ({
       textureIntensity: patch.textureIntensity ?? state.textureIntensity,
       customBackground: patch.customBackground ?? state.customBackground,
       performanceMode: patch.performanceMode ?? state.performanceMode,
+      efficiencyActive: patch.efficiencyActive ?? state.efficiencyActive,
     }));
+  },
+
+  setEfficiencyActive: (active) => {
+    applyAppearanceToDom({ efficiencyActive: active });
+    set({ efficiencyActive: active });
   },
 
   setCustomBackgroundDataUrl: (dataUrl) => set({ customBackgroundDataUrl: dataUrl }),

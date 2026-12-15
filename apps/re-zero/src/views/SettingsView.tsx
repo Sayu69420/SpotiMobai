@@ -1668,6 +1668,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                 </div>
 
+                {/* Efficiency Mode */}
+                <div className={`${cardCls} flex flex-col gap-3`}>
+                  <div>
+                    <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                      Efficiency Mode
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                      Lower CPU use on battery. Replaces blur with solid tinted surfaces, shows a
+                      static wave and reduces motion. All features stay available.
+                    </p>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Efficiency Mode"
+                    className="flex w-fit items-center gap-1 rounded-full bg-black/[0.05] p-0.5 dark:bg-white/[0.08]"
+                  >
+                    {(
+                      [
+                        { id: 'off', label: 'Off' },
+                        { id: 'on', label: 'On' },
+                        { id: 'auto', label: 'Automatic' },
+                      ] as const
+                    ).map((option) => {
+                      const active = (preferences.efficiencyMode ?? 'off') === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => void updatePreferences({ efficiencyMode: option.id })}
+                          className={`rounded-full px-3.5 py-1 text-[12px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#111111] text-white dark:bg-[#F5F5F7] dark:text-[#111111]'
+                              : 'text-[#6E6E73] hover:text-[#111111] dark:text-[#98989F] dark:hover:text-white'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
+                    Automatic turns Efficiency Mode on while on battery and off again when plugged
+                    in.
+                  </p>
+                </div>
+
                 {/* Surface Texture Overlay */}
                 <div className={`${cardCls} flex flex-col gap-4`}>
                   <div>

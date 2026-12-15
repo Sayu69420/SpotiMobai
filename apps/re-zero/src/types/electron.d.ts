@@ -129,6 +129,8 @@ export interface ReZeroElectronApi {
     onMiniModeChange: (cb: (isMini: boolean) => void) => () => void;
     onVisibilityChange: (cb: (visible: boolean) => void) => () => void;
     onPowerStateChange?: (cb: (lowPower: boolean) => void) => () => void;
+    getBatteryState?: () => Promise<boolean>;
+    onBatteryStateChange?: (cb: (onBattery: boolean) => void) => () => void;
     onBeforeQuit?: (cb: () => void) => () => void;
   };
   preferences: {
