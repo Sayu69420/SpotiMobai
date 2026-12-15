@@ -75,6 +75,7 @@ npm run setup -- --check  # verifies Node.js, .env, and yt-dlp.exe SHA-256 integ
 npm run typecheck         # full TypeScript verification across all workspaces
 npm test                  # unit & integration test suite
 npm run bench             # startup, search, stream, seek, memory & CPU benchmarks
+npm run cpu-bench         # packaged-app CPU benchmark across 10 scenarios (see PROGRESS.md)
 npm run stress            # 1,000-cycle Electron memory-leak stress test
 ```
 

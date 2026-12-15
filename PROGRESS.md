@@ -1,59 +1,92 @@
 # CPU Optimization Progress
 
-This pass targets the shared React renderer (PC Electron + Android WebView) and the
-Android native audio proxy. The client-reported spike was **seeking on the progress bar**.
+This pass covers the shared React renderer (PC Electron + Android WebView), the Web Audio
+engine, the Electron main process power hooks and the Android native proxy.
 
-## How this was checked
+## Verification done in this workspace
 
-- Code-level profiling by reading the hot paths (seek handlers, player store, water-wave
-  loop, `AudioContext` lifecycle, native proxy).
-- `tsc --noEmit` for the renderer, plus `npm --workspace=@kaijin-re-zero/droid run sync`
-  and `gradlew assembleRelease` for the Android package.
-- **Not done here:** packaged-app CPU profiling with `app.getAppMetrics()`, a 60 s
-  per-scenario CPU bench, and Windows power-saver runs. Those need a packaged Windows
-  build and the reference machine; numbers must be recorded before/after on that machine.
+- `npm run typecheck` (shared + kaijin + re-zero renderer + electron).
+- `npm --workspace=@kaijin-re-zero/droid run sync` + `gradlew assembleRelease` (Android).
+- `node --check scripts/cpu-bench.mjs`.
 
-## Findings and fixes
+## Not measured here (needs the packaged Windows build on the reference machine)
+
+This workspace has no packaged Windows installer/unpacked build and no reference laptop
+profile, so no before/after CPU percentages are recorded. Run:
+
+```bash
+npm run dist                 # build the production installer + win-unpacked
+npm run cpu-bench            # 10 scenarios, 60 s each, writes docs/cpu-bench-results.{json,md}
+```
+
+Then run scenarios 1, 3 and 4 again with Windows power-saver mode on. The script samples
+`app.getAppMetrics()` once per second and reports average, p95 and peak CPU per process
+type plus renderer long tasks over 50 ms.
+
+## Fixes applied
 
 ### 1. Seek spike in Now Playing (client-reported) — fixed
-- **Cause:** the full-screen Now Playing seek slider (`ExpandedNowPlaying.tsx`, shared by
-  PC and Android) called `seekTo()` on every `onChange` event while dragging. Each event
-  issued a real audio seek (range request, decoder flush, state-machine update, listening
-  tracker / persistence work).
-- **Fix:** dragging now only updates a local preview position and the store's scrub state
-  (`setScrubbing`), which moves the handle, fill and time label. One `seekTo()` fires on
-  pointer release (`onPointerUp` / `onPointerCancel`). Keyboard or wheel changes without a
-  held pointer combine into one seek 150 ms after the last change. The desktop dock seek
-  bar already used seek-on-release.
+- **Cause:** the full-screen Now Playing seek slider (`ExpandedNowPlaying.tsx`, shared by PC
+  and Android) called `seekTo()` on every `onChange` event while dragging. Each event issued
+  a real audio seek (range request, decoder flush, state-machine update, listening tracker).
+- **Fix:** dragging only updates a local preview position and the store's scrub state. One
+  `seekTo()` fires on pointer release (`onPointerUp` / `onPointerCancel`). Keyboard or wheel
+  changes without a held pointer combine into one seek 150 ms after the last change. The PC
+  dock seek bar already used seek-on-release.
 
-### 2. Water-wave animation loop — fixed
-- **Cause:** `ProgressWaterWave.tsx` ran a `requestAnimationFrame` loop at the display
-  refresh rate (60/120 Hz), reading the `AnalyserNode` and drawing two wave paths plus a
-  gradient on every frame, even when the canvas was scrolled out of view.
-- **Fix:** the loop is capped to 30 FPS (frame timestamps below 33 ms skip the draw and
-  amplitude read). An `IntersectionObserver` stops the loop while the canvas is off-screen.
-  The existing `visibilitychange`, low-power, performance and reduced-motion gates stay.
+### 2. Shared animation scheduler — fixed
+- Added `apps/re-zero/src/lib/animationScheduler.ts`: one `requestAnimationFrame` loop that
+  runs only while tasks are registered, stops when the document is hidden, and supports a
+  per-task FPS cap.
+- The progress water wave subscribes at **30 FPS** through it and stops when off-screen
+  (`IntersectionObserver`). It no longer owns a private rAF loop.
 
 ### 3. Idle `AudioContext` — fixed
-- **Cause:** the Web Audio graph stayed `running` while paused, keeping the audio thread
-  active.
-- **Fix:** `LocalAudioEngine` suspends the context 30 s after a pause or stop if no deck is
-  playing. Resume, play and track load clear the timer and resume the context if it is
-  suspended.
+- `LocalAudioEngine` suspends the Web Audio context 30 s after pause/stop if no deck is
+  playing, and resumes on play, resume or track load.
 
-### 4. Native Android proxy range support — verified
-- `StreamProxyServer` already answers byte ranges with `206 Partial Content`,
-  `Accept-Ranges: bytes`, `Content-Length` and `Content-Range` for HLS, file and the new
-  `content://` local-music streams. Each seek opens one range request and the previous
-  upstream connection is closed when its client socket ends.
+### 4. EQ bypass when flat — fixed
+- When all 15 bands and the headroom pre-amp are neutral, `setEqBands` routes the pre-amp
+  directly to the reverb/master bus and disconnects the biquad chain. Any non-flat band
+  restores the chain. Nodes stay alive, so there is no rebuild or click.
 
-## Remaining gaps (not changed in this pass)
+### 5. Efficiency Mode — added
+- New preference `efficiencyMode: 'off' | 'on' | 'auto'` (Settings → Appearance).
+- **Automatic** uses Electron `powerMonitor` (`on-battery` / `on-ac`) over IPC on Windows and
+  the Browser Battery API fallback on Android WebView where available.
+- When active: blur is replaced with solid tinted surfaces, the Ambient Mesh is off, the
+  water wave is static, infinite CSS animations pause, and morph animations become quick
+  fades. All features remain functional.
 
-- No packaged-app CPU benchmark script (`npm run cpu-bench`) or recorded before/after
-  numbers yet. Add it on the Windows reference machine.
-- EQ bypass when all bands are flat: the graph still routes through the 15 biquad nodes.
-  Needs a safe rewiring path tested for clicks before changing.
-- Efficiency Mode setting (Off / On / Automatic with battery detection) is not added.
-- Virtualization for very long lists, blur/backdrop reduction, and moving palette
-  extraction to a worker are still open.
-- Android-only `content://` seek performance was not measured on a device.
+### 6. Dead timer removed
+- Removed the 250 ms position-tick interval in `App.tsx` (the store function was a no-op);
+  position updates already come from the audio element's `timeupdate` event.
+
+### 7. Android native proxy range support — verified
+- `StreamProxyServer` answers byte ranges with `206 Partial Content`, `Accept-Ranges: bytes`,
+  `Content-Length` and `Content-Range` for HLS, file and `content://` local-music streams.
+  Each seek is one range request; the previous upstream connection is closed on client end.
+
+## Audit notes (no change needed)
+
+- Main window keeps Electron default `backgroundThrottling` (enabled).
+- Splash and Mini Player windows are closed (destroyed) on close, not just hidden.
+- `AnalyserNode.fftSize` is 256; the wave reads amplitude at 30 Hz only while visible.
+- No `ScriptProcessorNode` or per-sample JS audio processing exists.
+- `navigator.mediaSession.setPositionState` is called from `MediaSessionController` on state
+  changes, not per frame.
+- SQLite uses WAL/prepared statements in `apps/kaijin` (existing); Android engine uses
+  localStorage JSON repositories.
+
+## Still open
+
+- Record before/after numbers with `npm run cpu-bench` on the reference machine and add the
+  machine specs (CPU, RAM, GPU, refresh rate, Windows version) to this file.
+- Virtualize very long lists (search results, playlists, queue, artist tracks).
+- Move palette extraction to a Worker (currently on the main renderer thread).
+- Pre-blur static background surfaces where possible; blur remains on glass themes when
+  Efficiency Mode is off.
+- `useSmoothWheelControl` and `useSmoothHorizontalScroll` still use short-lived private rAF
+  loops (inertial only); move them to the shared scheduler if profiling shows cost.
+- Track a real "requests per drag" count from the proxy socket log for scenario 9; the bench
+  script currently counts renderer resource entries for `/api/audio/stream`.

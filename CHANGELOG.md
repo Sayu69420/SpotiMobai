@@ -2,6 +2,17 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.5-android / PC] - 2026-12-16
+
+### CPU Optimization Pass (full)
+- **Efficiency Mode (Off / On / Automatic)** in Settings → Appearance. Automatic turns on while the laptop runs on battery (Electron `powerMonitor` on PC, Battery API where available on Android) and turns off when plugged in. Active mode replaces blur with solid tinted surfaces, turns off the ambient mesh, shows a static wave, pauses infinite animations and reduces motion.
+- **Shared animation scheduler:** one `requestAnimationFrame` loop for all continuous animations; stops when nothing is animating or the window is hidden.
+- **EQ bypass:** the 15-band filter chain is bypassed when every band is flat and restored when any band changes.
+- **Battery IPC** in Electron main/preload; new `efficiencyMode` preference (default `off`).
+- Added `npm run cpu-bench` (Playwright + `app.getAppMetrics()`, 10 scenarios, per-process average/p95/peak) and updated `PROGRESS.md`.
+
+---
+
 ## [2.0.4-android / PC] - 2026-12-16
 
 ### CPU Optimization (PC + Android)
