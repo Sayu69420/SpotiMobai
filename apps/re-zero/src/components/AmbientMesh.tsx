@@ -13,12 +13,13 @@ export const AmbientMesh: React.FC = () => {
   const dynamicTintEnabled = useUiStore((s) => s.dynamicTintEnabled);
   const dynamicTintIntensity = useUiStore((s) => s.dynamicTintIntensity);
   const performanceMode = useUiStore((s) => s.performanceMode);
+  const efficiencyActive = useUiStore((s) => s.efficiencyActive);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
 
   const pastelTheme = usePlayerStore((s) => s.pastelTheme);
   const artworkKey = usePlayerStore((s) => s.pastelArtworkKey) ?? '__default__';
 
-  if (performanceMode || isLowPowerMode || !dynamicTintEnabled || dynamicTintIntensity <= 0) {
+  if (performanceMode || efficiencyActive || isLowPowerMode || !dynamicTintEnabled || dynamicTintIntensity <= 0) {
     return null;
   }
 

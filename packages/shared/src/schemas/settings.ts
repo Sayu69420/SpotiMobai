@@ -33,6 +33,9 @@ export type AudioEngineStatus = z.infer<typeof AudioEngineStatusSchema>;
 export const ThemeModeSchema = z.enum(['light', 'dark', 'glass-light', 'glass-dark']);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
+export const EfficiencyModeSchema = z.enum(['off', 'on', 'auto']);
+export type EfficiencyMode = z.infer<typeof EfficiencyModeSchema>;
+
 export const TexturePresetSchema = z.enum([
   'none',
   'film-grain',
@@ -145,6 +148,7 @@ export const DesktopPreferencesSchema = z.object({
     extractedPalette: null,
   }),
   performanceMode: z.boolean().default(false),
+  efficiencyMode: EfficiencyModeSchema.default('off'),
   minimizeToTray: z.boolean().default(false),
   startMinimized: z.boolean().default(false),
   keepBackendRunning: z.boolean().default(false),

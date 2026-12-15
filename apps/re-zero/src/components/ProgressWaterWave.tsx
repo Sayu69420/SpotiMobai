@@ -41,9 +41,11 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
 
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
   const performanceMode = useUiStore((s) => s.performanceMode);
+  const efficiencyActive = useUiStore((s) => s.efficiencyActive);
   const prefersReducedMotion = usePrefersReducedMotion();
 
-  const animationsDisabled = isLowPowerMode || performanceMode || prefersReducedMotion;
+  const animationsDisabled =
+    isLowPowerMode || performanceMode || efficiencyActive || prefersReducedMotion;
 
   useEffect(() => {
     const canvas = canvasRef.current;

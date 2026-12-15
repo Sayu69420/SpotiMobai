@@ -35,7 +35,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const setOpen = useUiStore((s) => s.setExpandedNowPlayingOpen);
   const pushRoute = useUiStore((s) => s.pushRoute);
   const theme = useUiStore((s) => s.theme);
-  const performanceMode = useUiStore((s) => s.performanceMode);
+  const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
 
   const player = usePlayerStore((s) => s.player);
   const displayPositionMs = usePlayerStore((s) => s.displayPositionMs);

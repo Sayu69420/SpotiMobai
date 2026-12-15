@@ -46,6 +46,7 @@ export const DEFAULT_PREFS: DesktopPreferences = {
   textureIntensity: 35,
   customBackground: DEFAULT_CUSTOM_BACKGROUND,
   performanceMode: false,
+  efficiencyMode: 'off',
   minimizeToTray: false,
   startMinimized: false,
   keepBackendRunning: false,

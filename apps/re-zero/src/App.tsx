@@ -111,7 +111,7 @@ function buildMiniPlayerSnapshot(): MiniPlayerStateSnapshot {
     playbackRate: playerState.speedFx.speed || 1,
     updatedAt: Date.now(),
     theme: uiState.theme,
-    performanceMode: uiState.performanceMode,
+    performanceMode: uiState.performanceMode || uiState.efficiencyActive,
     accentLightEdge: playerState.pastelTheme.lightEdge,
     accentDarkEdge: playerState.pastelTheme.darkEdge,
     bridgeUrl: connState.preferences.bridgeUrl,
@@ -212,10 +212,55 @@ const MainShellApp: React.FC = () => {
   const performanceMode = useUiStore((s) => s.performanceMode);
   const isMiniMode = useUiStore((s) => s.isMiniMode);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
+  const efficiencyActive = useUiStore((s) => s.efficiencyActive);
   const setIsMiniMode = useUiStore((s) => s.setIsMiniMode);
   const setIsLowPowerMode = useUiStore((s) => s.setIsLowPowerMode);
+  const setEfficiencyActive = useUiStore((s) => s.setEfficiencyActive);
   const setBackendStatus = useUiStore((s) => s.setBackendStatus);
   const autoGamingMode = useConnectionStore((s) => s.preferences.autoGamingMode ?? true);
+  const efficiencyMode = useConnectionStore((s) => s.preferences.efficiencyMode ?? 'off');
+  const [onBattery, setOnBattery] = useState(false);
+
+  // Efficiency Mode: Automatic follows battery state (Electron powerMonitor or Browser Battery API).
+  useEffect(() => {
+    let active = true;
+    const wc = window.reZero?.windowControls;
+    if (wc?.getBatteryState) {
+      void wc
+        .getBatteryState()
+        .then((value) => {
+          if (active) setOnBattery(Boolean(value));
+        })
+        .catch(() => undefined);
+    }
+    const unsubNative = wc?.onBatteryStateChange?.((value) => setOnBattery(Boolean(value)));
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        charging: boolean;
+        addEventListener: (type: string, listener: () => void) => void;
+      }>;
+    };
+    if (!wc?.getBatteryState && typeof nav.getBattery === 'function') {
+      void nav
+        .getBattery()
+        .then((battery) => {
+          if (!active) return;
+          const apply = () => setOnBattery(!battery.charging);
+          apply();
+          battery.addEventListener('chargingchange', apply);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      unsubNative?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const enabled = efficiencyMode === 'on' || (efficiencyMode === 'auto' && onBattery);
+    setEfficiencyActive(enabled);
+  }, [efficiencyMode, onBattery, setEfficiencyActive]);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [isWindowHidden, setIsWindowHidden] = useState(false);
@@ -457,14 +502,10 @@ const MainShellApp: React.FC = () => {
     }
   }, [autoGamingMode, isLowPowerMode, setIsLowPowerMode]);
 
-  // Smooth client-side playback progress interpolation (0 Hz when hidden or in Low-Power Gaming Mode)
+  // Sync playback position once when the window becomes visible again (no polling timer).
   useEffect(() => {
     if (isWindowHidden || isLowPowerMode) return;
     usePlayerStore.getState().syncPositionNow();
-    const interval = window.setInterval(() => {
-      usePlayerStore.getState().tickPosition();
-    }, 250);
-    return () => window.clearInterval(interval);
   }, [isWindowHidden, isLowPowerMode]);
 
   // Mount Windows Media Session / SMTC controller driven directly by usePlayerStore
@@ -663,7 +704,7 @@ const MainShellApp: React.FC = () => {
   // while still running all the shared bootstrap, playback, and bridge-sync hooks above.
   if (mobileMode) {
     return (
-      <MotionConfig reducedMotion={performanceMode || isLowPowerMode ? 'always' : 'user'}>
+      <MotionConfig reducedMotion={performanceMode || isLowPowerMode || efficiencyActive ? 'always' : 'user'}>
         <MobileShell routeKey={routeKey} />
       </MotionConfig>
     );

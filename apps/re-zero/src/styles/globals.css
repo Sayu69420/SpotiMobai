@@ -334,9 +334,31 @@
 
 .rz-low-power *,
 .rz-low-power *::before,
-.rz-low-power *::after {
+.rz-low-power *::after,
+.rz-efficiency *,
+.rz-efficiency *::before,
+.rz-efficiency *::after {
   animation-play-state: paused !important;
   transition-duration: 0.01ms !important;
+}
+
+/* Efficiency Mode: solid tinted surfaces instead of blurred glass */
+.rz-efficiency[data-theme="glass-light"] .rz-outer-glass {
+  background-color: rgba(234, 234, 238, 0.97);
+}
+
+.rz-efficiency[data-theme="glass-dark"] .rz-outer-glass {
+  background-color: rgba(10, 10, 13, 0.97);
+}
+
+.rz-efficiency[data-theme="glass-light"] .rz-panel,
+.rz-efficiency[data-theme="glass-light"] .rz-pill {
+  background-color: rgba(255, 255, 255, 0.96);
+}
+
+.rz-efficiency[data-theme="glass-dark"] .rz-panel,
+.rz-efficiency[data-theme="glass-dark"] .rz-pill {
+  background-color: rgba(24, 24, 28, 0.96);
 }
 
 /* Slow-breathing Ambient Mesh Orbs */

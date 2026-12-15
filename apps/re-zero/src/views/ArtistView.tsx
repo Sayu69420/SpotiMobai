@@ -45,7 +45,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const theme = useUiStore((s) => s.theme);
   const dynamicTintEnabled = useUiStore((s) => s.dynamicTintEnabled);
   const customBackground = useUiStore((s) => s.customBackground);
-  const performanceMode = useUiStore((s) => s.performanceMode);
+  const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
 
   const [profile, setProfile] = useState<ArtistProfile | null>(null);
   const [loading, setLoading] = useState(true);

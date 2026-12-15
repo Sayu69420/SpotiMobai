@@ -113,7 +113,7 @@ export const ThemeBackdropLayer: React.FC = () => {
   const textureIntensity = useUiStore((s) => s.textureIntensity);
   const customBackground = useUiStore((s) => s.customBackground);
   const customBackgroundDataUrl = useUiStore((s) => s.customBackgroundDataUrl);
-  const performanceMode = useUiStore((s) => s.performanceMode);
+  const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
 
   const dark = isDarkTheme(theme);
 
