@@ -2,6 +2,17 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.3-android] - 2026-12-16
+
+### Android Feature Parity
+- **Local music on Android:** added the system folder picker (`Local PC` / `Local Files` tab → **Choose Folder**). The app scans the chosen folder for MP3, FLAC, WAV and OGG files, reads title/artist/album/duration, and streams them through the loopback proxy with range seeking.
+- **Quick Jump:** added a search button in the mobile header that opens the same command palette as desktop `Ctrl+K`.
+- **Volume control:** added a volume slider and mute button to the mobile Now Playing screen.
+- **Custom backgrounds:** background image upload now works on Android (file picker, image validation, downscale, local storage) instead of showing a desktop-only message.
+- Desktop-only items (global keyboard hotkeys, tray/mini-player window, LAN remote server, opening the cache folder) stay hidden on Android.
+
+---
+
 ## [2.0.2-android] - 2026-12-15
 
 ### Android Fixes

@@ -36,6 +36,24 @@ export interface NativeNowPlayingPayload {
   hasTrack: boolean;
 }
 
+export interface NativeLocalAudioFile {
+  id: string;
+  filename: string;
+  relativePath: string;
+  title: string;
+  artist: string;
+  album: string | null;
+  durationMs: number;
+  format: 'mp3' | 'flac' | 'wav' | 'ogg';
+  sizeBytes: number;
+  artworkUrl: string | null;
+}
+
+export interface NativeLocalScanResult {
+  files: NativeLocalAudioFile[];
+  musicDir: string | null;
+}
+
 export interface ReZeroNativePlugin {
   /** Starts (idempotently) the loopback streaming proxy and returns its runtime endpoint. */
   getRuntimeInfo(): Promise<NativeRuntimeInfo>;
@@ -56,6 +74,14 @@ export interface ReZeroNativePlugin {
   openExternal(options: { url: string }): Promise<void>;
   setTheme(options: { theme: string }): Promise<void>;
   moveToBackground(): Promise<void>;
+  /** Opens the Android folder picker for the local music library. */
+  pickMusicFolder(): Promise<{
+    cancelled?: boolean;
+    musicDir?: string | null;
+    name?: string | null;
+  }>;
+  /** Scans the chosen Android folder for local audio files (cached unless force is true). */
+  scanLocalFiles(options?: { force?: boolean }): Promise<NativeLocalScanResult>;
 }
 
 /** Native bridge registered in MainActivity.kt. Only call when running natively. */

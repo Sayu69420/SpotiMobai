@@ -69,6 +69,7 @@ import {
   type LibraryUpdatePayload,
   type ListeningCommitRequest,
   type ListeningStats,
+  type LocalAudioFile,
   type LocalFilesResponse,
   type LocalRescanResponse,
   type LogEntry,
@@ -135,6 +136,8 @@ import {
   patchAppSettings,
   patchProfileSettings,
 } from './repos';
+import { isNativeCapacitor } from './mode';
+import { ReZeroNative, type NativeLocalAudioFile } from './nativePlugin';
 import { storeGetJson, storeRemove, storeSetJson } from './storage';
 import type { PreferAudioFormat, ResolvedAudioStream } from './types';
 
@@ -148,6 +151,39 @@ const SEARCH_CACHE_STORE_KEY = 'searchCache';
 const TIMESCALE_STORE_KEY = 'timescale';
 const TIMESCALE_PRESETS = new Set<AudioFilterPreset>(['nightcore', 'slowed', 'vaporwave']);
 const UPSTREAM_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+const LOCAL_AUDIO_FORMATS = new Set(['mp3', 'flac', 'wav', 'ogg']);
+
+function localAudioMimeInfo(path: string, title?: string): { mime: string; codec: string } {
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    decoded = path;
+  }
+  const lower = `${decoded} ${title ?? ''}`.toLowerCase();
+  if (lower.includes('.flac')) return { mime: 'audio/flac', codec: 'FLAC' };
+  if (lower.includes('.wav')) return { mime: 'audio/wav', codec: 'PCM' };
+  if (lower.includes('.ogg')) return { mime: 'audio/ogg', codec: 'Vorbis' };
+  return { mime: 'audio/mpeg', codec: 'MP3' };
+}
+
+function toLocalAudioFile(raw: NativeLocalAudioFile): LocalAudioFile | null {
+  if (!raw || typeof raw.id !== 'string' || typeof raw.relativePath !== 'string') return null;
+  const format = String(raw.format || '').toLowerCase();
+  if (!LOCAL_AUDIO_FORMATS.has(format)) return null;
+  return {
+    id: raw.id,
+    filename: raw.filename || raw.title || 'Unknown',
+    relativePath: raw.relativePath,
+    title: raw.title || raw.filename || 'Unknown',
+    artist: raw.artist || 'Unknown Artist',
+    album: raw.album ?? null,
+    durationMs: Number.isFinite(raw.durationMs) && raw.durationMs > 0 ? raw.durationMs : 0,
+    format: format as LocalAudioFile['format'],
+    sizeBytes: Number.isFinite(raw.sizeBytes) && raw.sizeBytes > 0 ? raw.sizeBytes : 0,
+    artworkUrl: raw.artworkUrl ?? null,
+  };
+}
 const VALID_SOURCES = new Set<SearchSource>([
   'ytmusic',
   'youtube',
@@ -902,6 +938,27 @@ export class MobileEngine {
     return result;
   }
 
+  // --- Local music library (Android folder picked via the system picker) ---
+
+  private async scanLocalFilesNative(
+    force: boolean,
+  ): Promise<{ files: LocalAudioFile[]; musicDir: string | null }> {
+    if (!isNativeCapacitor()) return { files: [], musicDir: null };
+    try {
+      const res = await ReZeroNative.scanLocalFiles({ force });
+      const rawFiles = Array.isArray(res?.files) ? res.files : [];
+      const files: LocalAudioFile[] = [];
+      for (const raw of rawFiles) {
+        const mapped = toLocalAudioFile(raw);
+        if (mapped) files.push(mapped);
+      }
+      return { files, musicDir: typeof res?.musicDir === 'string' ? res.musicDir : null };
+    } catch (err) {
+      log.warn('Local music scan failed:', err);
+      return { files: [], musicDir: null };
+    }
+  }
+
   // --- Audio stream resolution (used by native proxy and /api/audio/*) ---
 
   private async resolveAudioForTarget(
@@ -950,6 +1007,33 @@ export class MobileEngine {
     params: AudioStreamProxyParams,
     signal?: AbortSignal,
   ): Promise<ProxyResolvedStream> {
+    // Local files on Android are streamed straight from the picked content URI by the
+    // native proxy (it opens content:// URIs through ContentResolver).
+    if (params.source === 'local' || params.localPath) {
+      const localPath = (params.localPath ?? '').trim();
+      if (!localPath) {
+        throw badRequest(
+          'Provide a valid localPath, uri, or track identifier.',
+          'INVALID_STREAM_TARGET',
+        );
+      }
+      const { mime, codec } = localAudioMimeInfo(localPath, params.title);
+      return {
+        url: localPath,
+        userAgent: '',
+        headers: null,
+        contentType: mime,
+        codec,
+        bitrateKbps: null,
+        sampleRate: null,
+        itag: null,
+        loudnessDb: null,
+        contentLength: null,
+        isHls: false,
+        sourceProvider: 'local',
+        expiresAt: null,
+      };
+    }
     let resolved: ResolvedAudioStream;
     try {
       const result = await this.resolveAudioForTarget(params, signal);
@@ -978,7 +1062,25 @@ export class MobileEngine {
   }
 
   private async getAudioMeta(params: AudioStreamProxyParams): Promise<AudioMeta> {
-    if (params.source === 'local' || (!params.uri && !params.identifier && params.localPath)) {
+    if (params.source === 'local' || params.localPath) {
+      const localPath = (params.localPath ?? '').trim();
+      if (!localPath) {
+        throw badRequest(
+          'Provide a valid localPath, uri, or track identifier.',
+          'INVALID_STREAM_TARGET',
+        );
+      }
+      const { codec } = localAudioMimeInfo(localPath, params.title);
+      return {
+        codec,
+        bitrateKbps: null,
+        sampleRate: null,
+        itag: null,
+        loudnessDb: null,
+        contentLength: null,
+      };
+    }
+    if (!params.uri && !params.identifier) {
       throw badRequest('Provide a valid localPath, uri, or track identifier.', 'INVALID_STREAM_TARGET');
     }
     try {
@@ -1299,13 +1401,24 @@ export class MobileEngine {
       return { tracks: this.searchInstantLocal(q, limit) };
     }
     if (method === 'GET' && pathname === '/api/local/files') {
-      parseOrThrow(LocalFilesQuerySchema, { q: query.q });
-      const res: LocalFilesResponse = { files: [], musicDir: this.getSettings().musicDir };
+      const parsedQuery = parseOrThrow(LocalFilesQuerySchema, { q: query.q });
+      const { files, musicDir } = await this.scanLocalFilesNative(false);
+      const q = (parsedQuery.q ?? '').trim().toLowerCase();
+      const filtered = q
+        ? files.filter((f) =>
+            `${f.title} ${f.artist} ${f.album ?? ''} ${f.filename}`.toLowerCase().includes(q),
+          )
+        : files;
+      const res: LocalFilesResponse = {
+        files: filtered,
+        musicDir: musicDir || this.getSettings().musicDir,
+      };
       return res;
     }
     if (method === 'POST' && pathname === '/api/local/rescan') {
+      const { files } = await this.scanLocalFilesNative(true);
       this.notifyLibraryUpdated('local');
-      const res: LocalRescanResponse = { count: 0, files: [] };
+      const res: LocalRescanResponse = { count: files.length, files };
       return res;
     }
     if (method === 'GET' && /^\/api\/local\/artwork\/[^/]+$/.test(pathname)) {
