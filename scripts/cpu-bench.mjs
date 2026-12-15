@@ -342,33 +342,42 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
     case 9:
       setup = async () => {
         await helpers.gotoHome();
-        await helpers.ensurePlaying();
+        const playing = await helpers.ensurePlaying();
+        if (!playing) notes.push('scenario 9: no track was playing; seek results are idle only');
+        const p = await helpers.getPage();
+        const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
+        if ((await openBtn.count()) > 0) await openBtn.click({ timeout: 1500 }).catch(() => undefined);
+        await p.waitForTimeout(600);
       };
       during = async (tick) => {
         const p = await helpers.getPage();
         if (tick === 0) {
-          const surface = p.locator('.rz-panel').filter({ has: p.locator('input[type="range"], div') }).last();
-          const box = await surface.boundingBox().catch(() => null);
-          if (box) {
-            const y = box.y + box.height / 2;
-            for (let i = 0; i < 20; i += 1) {
-              const x = box.x + (i % 2 === 0 ? box.width * 0.2 : box.width * 0.8);
-              await p.mouse.move(x, y);
-              await p.mouse.down();
-              await p.mouse.move(box.x + box.width * 0.5, y, { steps: 8 });
-              await p.mouse.up();
-            }
-            for (let i = 0; i < 30; i += 1) {
-              const x = box.x + box.width * (0.1 + 0.8 * ((i * 37) % 100) / 100);
-              await p.mouse.click(x, y);
-            }
-          } else {
-            notes.push('scenario 9: seek surface not found');
+          const slider = p.locator('[aria-label="Seek track position"]').first();
+          const box = (await slider.count()) > 0 ? await slider.boundingBox().catch(() => null) : null;
+          if (!box) {
+            notes.push('scenario 9: seek slider not found');
+            return;
           }
+          const y = box.y + box.height / 2;
+          // 20 drags: down at 20%, drag to 80%, release once.
+          for (let i = 0; i < 20; i += 1) {
+            const from = box.x + box.width * (i % 2 === 0 ? 0.2 : 0.8);
+            const to = box.x + box.width * (i % 2 === 0 ? 0.8 : 0.2);
+            await p.mouse.move(from, y);
+            await p.mouse.down();
+            await p.mouse.move(to, y, { steps: 8 });
+            await p.mouse.up();
+            await p.waitForTimeout(120);
+          }
+          // 30 clicks along the slider.
+          for (let i = 0; i < 30; i += 1) {
+            const x = box.x + box.width * (0.1 + (0.8 * ((i * 37) % 100)) / 100);
+            await p.mouse.click(x, y);
+            await p.waitForTimeout(60);
+          }
+          await slider.focus().catch(() => undefined);
         } else if (tick === 1) {
           await p.keyboard.down('ArrowRight');
-        } else if (tick >= 2 && tick <= 9) {
-          // keep ArrowRight held for ~10 s total
         } else if (tick === 10) {
           await p.keyboard.up('ArrowRight').catch(() => undefined);
         }
