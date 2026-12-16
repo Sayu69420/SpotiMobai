@@ -173,6 +173,31 @@ async function pageHelpers(page) {
     return pages.find((p) => !p.url().includes('mode=mini') && !p.url().includes('mode=splash')) ?? pages[0];
   };
 
+  const audioPlaying = async (p) =>
+    p
+      .evaluate(() => {
+        const audio = document.querySelector('audio');
+        if (!audio) return null;
+        return !audio.paused && !audio.ended && audio.readyState >= 2;
+      })
+      .catch(() => null);
+
+  const exitMiniMode = async () => {
+    const p = await getPage();
+    await p
+      .evaluate(() => window.reZero?.windowControls?.setMiniMode?.(false))
+      .catch(() => undefined);
+    await p.waitForTimeout(400);
+  };
+
+  const closeOverlays = async () => {
+    const p = await getPage();
+    for (let i = 0; i < 3; i += 1) {
+      await p.keyboard.press('Escape').catch(() => undefined);
+      await p.waitForTimeout(150);
+    }
+  };
+
   const ensurePaused = async () => {
     const p = await getPage();
     const pauseBtn = p.locator('[aria-label="Pause"]').first();
@@ -184,13 +209,16 @@ async function pageHelpers(page) {
 
   const ensurePlaying = async () => {
     const p = await getPage();
-    const pauseBtn = p.locator('[aria-label="Pause"]').first();
-    if ((await pauseBtn.count()) > 0) return true;
+    if ((await audioPlaying(p)) === true) return true;
     const playBtn = p.locator('[aria-label="Play"]').first();
     if ((await playBtn.count()) > 0) {
       await playBtn.click({ timeout: 1500 }).catch(() => undefined);
-      await p.waitForTimeout(1200);
-      return (await p.locator('[aria-label="Pause"]').count()) > 0;
+      for (let i = 0; i < 12; i += 1) {
+        await p.waitForTimeout(250);
+        if ((await audioPlaying(p)) === true) return true;
+      }
+      // Fallback for builds without an accessible HTMLAudioElement.
+      return (await p.locator('[aria-label="Pause"]').first().count()) > 0;
     }
     return false;
   };
@@ -202,14 +230,25 @@ async function pageHelpers(page) {
     await p.waitForTimeout(500);
   };
 
-  return { getPage, ensurePaused, ensurePlaying, gotoHome };
+  return {
+    getPage,
+    audioPlaying,
+    exitMiniMode,
+    closeOverlays,
+    ensurePaused,
+    ensurePlaying,
+    gotoHome,
+  };
 }
 
 async function runScenario(electronApp, scenario, durationSec, notes) {
   const helpers = await pageHelpers(await electronApp.firstWindow());
-  const extra = { longTasks: 0, notes: [] };
+  const extra = { longTasks: 0, seekActions: 0, seekedEvents: 0, played: null, sought: null };
 
-  // Reset window state before each scenario.
+  // Reset window and overlay state before each scenario so leftovers from the
+  // previous scenario (mini mode, command palette, popovers) cannot block setup.
+  await helpers.exitMiniMode();
+  await helpers.closeOverlays();
   await withMainWindow(electronApp, 'restore').catch(() => undefined);
   await electronApp.evaluate(({ BrowserWindow }) => {
     for (const w of BrowserWindow.getAllWindows()) {
@@ -220,7 +259,24 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
   const page = await helpers.getPage();
   await page
     .evaluate(() => {
-      window.__cpuBench = { longTasks: 0, seekRequests: 0 };
+      window.__cpuBench = { longTasks: 0, seekRequests: 0, seeked: 0 };
+      // The audio engine uses detached Audio elements, so wrap the prototype
+      // currentTime setter to count real audio seeks.
+      if (!window.__cpuBenchSeekPatch) {
+        const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+        if (desc && desc.set && desc.get) {
+          Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get: desc.get,
+            set(value) {
+              if (window.__cpuBench) window.__cpuBench.seeked += 1;
+              return desc.set.call(this, value);
+            },
+          });
+          window.__cpuBenchSeekPatch = true;
+        }
+      }
       try {
         if (window.__cpuBenchObserver) window.__cpuBenchObserver.disconnect();
         window.__cpuBenchObserver = new PerformanceObserver((list) => {
@@ -262,8 +318,7 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
     case 3:
       setup = async () => {
         await helpers.gotoHome();
-        const playing = await helpers.ensurePlaying();
-        if (!playing) notes.push('scenario 3: no track was playing; start a track first for valid numbers');
+        await helpers.ensurePlaying();
       };
       break;
     case 4:
@@ -342,28 +397,32 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
     case 9:
       setup = async () => {
         await helpers.gotoHome();
-        const playing = await helpers.ensurePlaying();
-        if (!playing) notes.push('scenario 9: no track was playing; seek results are idle only');
+        await helpers.ensurePlaying();
         const p = await helpers.getPage();
-        const slider = p.locator('[aria-label="Seek track position"]').first();
-        if ((await slider.count()) === 0) {
-          const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
+        const slider = () => p.locator('[aria-label="Seek track position"]').first();
+        const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if ((await slider().count()) > 0) break;
+          await helpers.closeOverlays();
           if ((await openBtn.count()) > 0) {
-            await openBtn.click({ timeout: 1500 }).catch(() => undefined);
+            await openBtn.click({ timeout: 2000 }).catch(() => undefined);
           }
-          await slider.waitFor({ state: 'attached', timeout: 3000 }).catch(() => undefined);
+          await p.waitForTimeout(500);
         }
+        await slider().waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
+        if ((await slider().count()) === 0) notes.push('scenario 9: seek slider not found');
         await p.waitForTimeout(600);
       };
       during = async (tick) => {
         const p = await helpers.getPage();
         if (tick === 0) {
           const slider = p.locator('[aria-label="Seek track position"]').first();
-          const box = (await slider.count()) > 0 ? await slider.boundingBox().catch(() => null) : null;
-          if (!box) {
-            notes.push('scenario 9: seek slider not found');
+          if ((await slider.count()) > 0 && (await slider.isDisabled().catch(() => false))) {
+            notes.push('scenario 9: seek slider is disabled (stream or non-seekable track)');
             return;
           }
+          const box = (await slider.count()) > 0 ? await slider.boundingBox().catch(() => null) : null;
+          if (!box) return;
           const y = box.y + box.height / 2;
           // 20 drags: down at 20%, drag to 80%, release once.
           for (let i = 0; i < 20; i += 1) {
@@ -373,18 +432,24 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
             await p.mouse.down();
             await p.mouse.move(to, y, { steps: 8 });
             await p.mouse.up();
+            extra.seekActions += 1;
             await p.waitForTimeout(120);
           }
           // 30 clicks along the slider.
           for (let i = 0; i < 30; i += 1) {
             const x = box.x + box.width * (0.1 + (0.8 * ((i * 37) % 100)) / 100);
             await p.mouse.click(x, y);
+            extra.seekActions += 1;
             await p.waitForTimeout(60);
           }
           await slider.focus().catch(() => undefined);
-        } else if (tick === 1) {
-          await p.keyboard.down('ArrowRight');
-        } else if (tick === 10) {
+        } else if (tick >= 1 && tick <= 9) {
+          // Simulate a held ArrowRight key: 5 repeats per second for ~9 s.
+          await p.keyboard.down('ArrowRight').catch(() => undefined);
+          for (let i = 0; i < 4; i += 1) {
+            await p.waitForTimeout(85);
+            await p.keyboard.down('ArrowRight').catch(() => undefined);
+          }
           await p.keyboard.up('ArrowRight').catch(() => undefined);
         }
       };
@@ -412,24 +477,53 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
     notes.push(`scenario ${scenario.id}: setup warning: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // Confirm that scenarios which need playback really have a track playing.
+  const PLAY_SCENARIOS = new Set([3, 4, 5, 6, 9]);
+  if (PLAY_SCENARIOS.has(scenario.id)) {
+    const audioState = await helpers.audioPlaying(page);
+    const hasPauseButton = (await page.locator('[aria-label="Pause"]').first().count()) > 0;
+    extra.played = audioState === true || (audioState === null && hasPauseButton);
+    if (!extra.played) {
+      notes.push(`scenario ${scenario.id}: no track was playing; numbers show a paused app`);
+    }
+  }
+
   const { samples } = await runFor(electronApp, durationSec, during);
+
+  // Read counters before cleanup so cleanup work is not counted.
+  await page
+    .evaluate(() => {
+      const counts = window.__cpuBench ?? { longTasks: 0, seekRequests: 0, seeked: 0 };
+      window.__cpuBenchResult = counts;
+    })
+    .catch(() => undefined);
+  const benchResult = await page
+    .evaluate(() => window.__cpuBenchResult ?? { longTasks: 0, seekRequests: 0, seeked: 0 })
+    .catch(() => ({ longTasks: 0, seekRequests: 0, seeked: 0 }));
+  extra.longTasks = benchResult.longTasks ?? 0;
+  extra.seekRequests = benchResult.seekRequests ?? 0;
+  extra.seekedEvents = benchResult.seeked ?? 0;
+
+  if (scenario.id === 9) {
+    extra.sought = extra.seekActions > 0 && extra.seekedEvents > 0;
+    if (extra.seekActions === 0) {
+      if (!notes.some((n) => n.startsWith('scenario 9: seek slider'))) {
+        notes.push('scenario 9: seek actions were not performed (seek slider unavailable)');
+      }
+    } else if (!extra.sought) {
+      notes.push('scenario 9: seek actions were sent but no audio seek completed');
+    }
+  }
 
   // Cleanup scenario-specific state.
   await helpers
     .getPage()
     .then((p) => p.evaluate(() => { window.__cpuBenchScroll = false; }))
     .catch(() => undefined);
-  await page
-    .evaluate(() => {
-      const counts = window.__cpuBench ?? { longTasks: 0, seekRequests: 0 };
-      window.__cpuBenchResult = counts;
-    })
-    .catch(() => undefined);
-  const benchResult = await page
-    .evaluate(() => window.__cpuBenchResult ?? { longTasks: 0, seekRequests: 0 })
-    .catch(() => ({ longTasks: 0, seekRequests: 0 }));
-  extra.longTasks = benchResult.longTasks ?? 0;
-  extra.seekRequests = benchResult.seekRequests ?? 0;
+  await helpers.closeOverlays();
+  await helpers.exitMiniMode();
+  await withMainWindow(electronApp, 'restore').catch(() => undefined);
+  await page.evaluate(() => { window.__cpuBench = { longTasks: 0, seekRequests: 0, seeked: 0 }; }).catch(() => undefined);
 
   return { ...summarize(samples), extra, samples };
 }
@@ -445,17 +539,27 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push('Values are `percentCPUUsage` summed across processes (100 = one full CPU core).');
   lines.push('');
-  lines.push('| # | Scenario | Avg total | p95 total | Peak total | Main | Renderer | GPU | Utility | Long tasks >50ms |');
-  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  lines.push('| # | Scenario | Avg total | p95 total | Peak total | Main | Renderer | GPU | Utility | Long tasks >50ms | Ran |');
+  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|');
   const avgFor = (byType, name) => {
     const key = Object.keys(byType ?? {}).find((k) => k.toLowerCase() === name);
     return key ? byType[key].avg : 0;
+  };
+  const ranLabel = (r) => {
+    if (r.id === 9) {
+      if (r.extra?.played === false) return 'not playing, not sought';
+      return r.extra?.sought ? 'played, sought' : 'not sought';
+    }
+    if (r.id === 3 || r.id === 4 || r.id === 5 || r.id === 6) {
+      return r.extra?.played === false ? 'not playing' : r.extra?.played ? 'played' : '-';
+    }
+    return '-';
   };
   for (const r of report.results) {
     const bt = r.byType ?? {};
     lines.push(
       `| ${r.id} | ${r.name} | ${r.avgTotal} | ${r.p95Total} | ${r.peakTotal} | ` +
-        `${avgFor(bt, 'browser')} | ${avgFor(bt, 'tab')} | ${avgFor(bt, 'gpu')} | ${avgFor(bt, 'utility')} | ${r.extra.longTasks ?? 0} |`,
+        `${avgFor(bt, 'browser')} | ${avgFor(bt, 'tab')} | ${avgFor(bt, 'gpu')} | ${avgFor(bt, 'utility')} | ${r.extra.longTasks ?? 0} | ${ranLabel(r)} |`,
     );
   }
   lines.push('');
