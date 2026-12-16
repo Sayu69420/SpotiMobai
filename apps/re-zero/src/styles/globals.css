@@ -361,48 +361,9 @@
   background-color: rgba(24, 24, 28, 0.96);
 }
 
-/* Slow-breathing Ambient Mesh Orbs */
-@keyframes rz-orb-float-1 {
-  0%,
-  100% {
-    transform: translate3d(0%, 0%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(6%, 5%, 0) scale(1.08);
-  }
-}
-
-@keyframes rz-orb-float-2 {
-  0%,
-  100% {
-    transform: translate3d(0%, 0%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(-7%, 4%, 0) scale(1.1);
-  }
-}
-
-@keyframes rz-orb-float-3 {
-  0%,
-  100% {
-    transform: translate3d(0%, 0%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(4%, -6%, 0) scale(1.06);
-  }
-}
-
-.rz-orb-1 {
-  animation: rz-orb-float-1 18s ease-in-out infinite;
-}
-
-.rz-orb-2 {
-  animation: rz-orb-float-2 22s ease-in-out infinite;
-}
-
-.rz-orb-3 {
-  animation: rz-orb-float-3 26s ease-in-out infinite;
-}
+/* Ambient Mesh Orbs are static gradients. The old infinite float animations
+   forced the compositor to re-blur the large orb layers every frame, which kept
+   the GPU busy while the app was idle. */
 
 /* Horizontal carousel right-edge / both-edge fade masks */
 .carousel-fade-right {
@@ -500,9 +461,6 @@
 }
 
 /* Pause decorative / infinite CSS animations while window is hidden or minimized to tray */
-.rz-window-hidden .rz-orb-1,
-.rz-window-hidden .rz-orb-2,
-.rz-window-hidden .rz-orb-3,
 .rz-window-hidden .rz-buffer-sweep,
 .rz-window-hidden .rz-buffer-dot,
 .rz-window-hidden .animate-eq-1,
