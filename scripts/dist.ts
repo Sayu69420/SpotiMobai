@@ -69,7 +69,7 @@ function main(): void {
   if (fs.existsSync(DIST_OUT_DIR)) {
     const exes = fs
       .readdirSync(DIST_OUT_DIR)
-      .filter((name) => name.startsWith('SpotiMobai-') && name.toLowerCase().endsWith('.exe'))
+      .filter((name) => name.startsWith('Spotibai-') && name.toLowerCase().endsWith('.exe'))
       .sort();
 
     if (exes.length > 0) {
