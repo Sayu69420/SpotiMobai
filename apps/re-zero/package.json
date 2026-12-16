@@ -1,7 +1,7 @@
 {
   "name": "@kaijin-re-zero/re-zero",
   "productName": "Spotibai",
-  "version": "2.0.1",
+  "version": "2.0.7",
   "private": true,
   "type": "module",
   "description": "SpotiMobai — Minimalist Windows desktop music client for Kaijin",

@@ -19,7 +19,7 @@ extraResources:
 asar: true
 win:
   icon: resources/icon.ico
-  artifactName: SpotiMobai-${version}-${arch}.${ext}
+  artifactName: Spotibai-Setup-${version}-${arch}.${ext}
   signAndEditExecutable: true
   target:
     - target: nsis
@@ -39,4 +39,4 @@ nsis:
   installerIcon: resources/icon.ico
   uninstallerIcon: resources/icon.ico
 portable:
-  artifactName: SpotiMobai-Portable-${version}.exe
+  artifactName: Spotibai-Portable-${version}.exe

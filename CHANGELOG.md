@@ -2,12 +2,16 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
-## [2.0.7-android] - 2026-12-16
+## [2.0.7-android / PC] - 2026-12-16
 
 ### CPU Optimization (idle)
 - **Ambient Mesh orbs are static:** removed the infinite float animations and the large
   `blur()` filters from the background orbs. They kept the GPU busy while the app was
   idle. Idle GPU use dropped from about 6.5 % to under 0.5 % on the test laptop.
+
+### Windows downloads renamed
+- Installer: `Spotibai-Setup-2.0.7-x64.exe`
+- Portable: `Spotibai-Portable-2.0.7.exe`
 
 ---
 

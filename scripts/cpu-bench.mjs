@@ -75,7 +75,11 @@ function findPackagedExe(explicit) {
   if (fs.existsSync(distDir)) {
     const portable = fs
       .readdirSync(distDir)
-      .find((f) => /^SpotiMobai-Portable-.*\.exe$/i.test(f) || /^SpotiMobai-.*-x64\.exe$/i.test(f));
+      .find(
+        (f) =>
+          /^(Spotibai|SpotiMobai)-Portable-.*\.exe$/i.test(f) ||
+          /^(Spotibai|SpotiMobai)-.*-x64\.exe$/i.test(f),
+      );
     if (portable) return path.join(distDir, portable);
   }
   throw new Error(
