@@ -2,6 +2,17 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [Unreleased]
+
+### CPU Optimization (idle)
+- **Ambient Mesh orbs are static:** removed the infinite float animations and the large
+  `blur()` filters from the background orbs. They kept the GPU busy while the app was
+  idle. Idle GPU use dropped from about 6.5 % to under 0.5 % on the test laptop.
+- **CPU bench:** scenario 9 now reliably opens the player and seeks; the report says
+  when a scenario did not play or seek.
+
+---
+
 ## [2.0.6-android / PC] - 2026-12-16
 
 ### CPU Optimization Pass (remaining items)
