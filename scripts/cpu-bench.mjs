@@ -207,19 +207,46 @@ async function pageHelpers(page) {
     }
   };
 
+  const playingNow = async (p) => {
+    const audio = await audioPlaying(p);
+    if (audio !== null) return audio;
+    return (await p.locator('[aria-label="Pause"]').first().count()) > 0;
+  };
+
+  const waitPlaying = async (p, tries) => {
+    for (let i = 0; i < tries; i += 1) {
+      await p.waitForTimeout(250);
+      if (await playingNow(p)) return true;
+    }
+    return false;
+  };
+
   const ensurePlaying = async () => {
     const p = await getPage();
-    if ((await audioPlaying(p)) === true) return true;
+    if (await playingNow(p)) return true;
     const playBtn = p.locator('[aria-label="Play"]').first();
     if ((await playBtn.count()) > 0) {
       await playBtn.click({ timeout: 1500 }).catch(() => undefined);
-      for (let i = 0; i < 12; i += 1) {
-        await p.waitForTimeout(250);
-        if ((await audioPlaying(p)) === true) return true;
-      }
-      // Fallback for builds without an accessible HTMLAudioElement.
-      return (await p.locator('[aria-label="Pause"]').first().count()) > 0;
+      if (await waitPlaying(p, 16)) return true;
     }
+    // The previous scenario can leave a finished track: advance to the next one.
+    const nextBtn = p.locator('[aria-label="Next track"]').first();
+    if ((await nextBtn.count()) > 0) {
+      await nextBtn.click({ timeout: 1500 }).catch(() => undefined);
+      if (await waitPlaying(p, 20)) return true;
+    }
+    // Last resort: start a track from the Home carousel.
+    const clickedCard = await p
+      .evaluate(() => {
+        const card = [...document.querySelectorAll('[role="button"]')].find((el) =>
+          el.className.includes('w-[162px]'),
+        );
+        if (!card) return false;
+        card.click();
+        return true;
+      })
+      .catch(() => false);
+    if (clickedCard && (await waitPlaying(p, 24))) return true;
     return false;
   };
 
@@ -233,6 +260,7 @@ async function pageHelpers(page) {
   return {
     getPage,
     audioPlaying,
+    playingNow,
     exitMiniMode,
     closeOverlays,
     ensurePaused,
@@ -397,7 +425,9 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
     case 9:
       setup = async () => {
         await helpers.gotoHome();
-        await helpers.ensurePlaying();
+        if (!(await helpers.ensurePlaying())) {
+          notes.push('scenario 9: no playable track could be started; seek actions cannot run');
+        }
         const p = await helpers.getPage();
         const slider = () => p.locator('[aria-label="Seek track position"]').first();
         const openBtn = p.locator('[aria-label="Toggle expanded now playing"]').first();
@@ -480,10 +510,8 @@ async function runScenario(electronApp, scenario, durationSec, notes) {
   // Confirm that scenarios which need playback really have a track playing.
   const PLAY_SCENARIOS = new Set([3, 4, 5, 6, 9]);
   if (PLAY_SCENARIOS.has(scenario.id)) {
-    const audioState = await helpers.audioPlaying(page);
-    const hasPauseButton = (await page.locator('[aria-label="Pause"]').first().count()) > 0;
-    extra.played = audioState === true || (audioState === null && hasPauseButton);
-    if (!extra.played) {
+    extra.played = await helpers.playingNow(page);
+    if (!extra.played && !notes.some((n) => n.startsWith(`scenario ${scenario.id}: no`))) {
       notes.push(`scenario ${scenario.id}: no track was playing; numbers show a paused app`);
     }
   }
