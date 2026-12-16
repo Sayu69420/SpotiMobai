@@ -43,9 +43,9 @@ export const AmbientMesh: React.FC = () => {
           transition={{ duration: 1.1, ease: 'easeInOut' }}
           className="absolute inset-0"
         >
-          {/* Primary Orb — Top Left */}
+          {/* Primary Orb — Top Left (static: large animated blur layers cost ~11% GPU while idle) */}
           <div
-            className="rz-orb-1 absolute -left-[12%] -top-[16%] h-[62%] w-[56%] rounded-full blur-[88px]"
+            className="absolute -left-[12%] -top-[16%] h-[62%] w-[56%] rounded-full"
             style={{
               background: `radial-gradient(circle at 45% 45%, ${orb1} 0%, transparent 72%)`,
             }}
@@ -53,7 +53,7 @@ export const AmbientMesh: React.FC = () => {
 
           {/* Secondary Orb — Top Right / Mid */}
           <div
-            className="rz-orb-2 absolute -right-[10%] top-[12%] h-[58%] w-[52%] rounded-full blur-[96px]"
+            className="absolute -right-[10%] top-[12%] h-[58%] w-[52%] rounded-full"
             style={{
               background: `radial-gradient(circle at 50% 50%, ${orb2} 0%, transparent 72%)`,
             }}
@@ -61,7 +61,7 @@ export const AmbientMesh: React.FC = () => {
 
           {/* Tertiary Orb — Bottom Center */}
           <div
-            className="rz-orb-3 absolute -bottom-[18%] left-[22%] h-[56%] w-[58%] rounded-full blur-[92px]"
+            className="absolute -bottom-[18%] left-[22%] h-[56%] w-[58%] rounded-full"
             style={{
               background: `radial-gradient(circle at 50% 50%, ${orb3} 0%, transparent 72%)`,
             }}
