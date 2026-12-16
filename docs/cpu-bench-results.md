@@ -1,24 +1,21 @@
 # Spotibai CPU benchmark report
 
-- Date: 2026-12-15T17:43:19.869Z
+- Date: 2026-12-16T05:42:01.596Z
 - App: C:\Users\Admin\Documents\Modified Linux\Spotibai\dist\win-unpacked\Spotibai.exe
 - Duration per scenario: 60s
 - Machine: Intel(R) Core(TM) i3-7100U CPU @ 2.40GHz (4 cores), 12 GB RAM, Windows_NT 10.0.19045, Node v26.14.0
 
 Values are `percentCPUUsage` summed across processes (100 = one full CPU core).
 
-| # | Scenario | Avg total | p95 total | Peak total | Main | Renderer | GPU | Utility | Long tasks >50ms |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | Visible, paused, idle (Home) | 15.99 | 20.19 | 21.19 | 0.18 | 9.19 | 6.52 | 0.09 | 0 |
-| 2 | Minimized, paused | 2.65 | 3.35 | 11.78 | 0.07 | 2.49 | 0.08 | 0.01 | 1 |
-| 3 | Playing, visible (water wave active) | 20.77 | 23.23 | 27.11 | 0.22 | 11.45 | 8.89 | 0.21 | 0 |
-| 4 | Playing, minimized / hidden to tray | 3.06 | 3.31 | 12.27 | 0.06 | 2.76 | 0.1 | 0.13 | 1 |
-| 5 | Playing with EQ / Speed panel open | 23.99 | 30.79 | 45.17 | 0.66 | 12.41 | 10.68 | 0.24 | 2 |
-| 6 | Playing, Mini Player only | 7.14 | 8.05 | 14.08 | 0.29 | 4.43 | 2.29 | 0.13 | 2 |
-| 7 | Scrolling a long list | 6.92 | 7.53 | 8.13 | 0.15 | 4.34 | 2.31 | 0.13 | 0 |
-| 8 | Quick Jump typing (all sources) | 9.45 | 13.39 | 19.41 | 0.79 | 6.04 | 2.38 | 0.23 | 0 |
-| 9 | Seeking (drag 20x, 30 clicks, 10 s key hold) | 6.83 | 7.36 | 7.5 | 0.14 | 4.27 | 2.29 | 0.13 | 0 |
-| 10 | Resize / move / section switching | 7.27 | 8.68 | 8.98 | 0.25 | 4.48 | 2.41 | 0.13 | 0 |
-
-## Notes
-- scenario 9: seek slider not found
+| # | Scenario | Avg total | p95 total | Peak total | Main | Renderer | GPU | Utility | Long tasks >50ms | Ran |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | Visible, paused, idle (Home) | 6.97 | 8.86 | 9.85 | 0.15 | 6.41 | 0.36 | 0.06 | 0 | - |
+| 2 | Minimized, paused | 2.61 | 2.86 | 8.18 | 0.06 | 2.52 | 0.02 | 0.01 | 1 | - |
+| 3 | Playing, visible (water wave active) | 4.19 | 5.97 | 23.19 | 0.61 | 3.16 | 0.25 | 0.16 | 1 | played |
+| 4 | Playing, minimized / hidden to tray | 3.26 | 3.6 | 14.63 | 0.07 | 2.94 | 0.11 | 0.13 | 1 | played |
+| 5 | Playing with EQ / Speed panel open | 16.69 | 29.88 | 32.16 | 0.26 | 10.55 | 5.69 | 0.19 | 3 | played |
+| 6 | Playing, Mini Player only | 8.39 | 8.86 | 17.8 | 0.17 | 5.07 | 3.02 | 0.13 | 1 | played |
+| 7 | Scrolling a long list | 33.73 | 37.07 | 38.28 | 0.5 | 16.16 | 16.81 | 0.26 | 0 | - |
+| 8 | Quick Jump typing (all sources) | 30.66 | 44.25 | 47.1 | 1.61 | 14.28 | 14.15 | 0.63 | 40 | - |
+| 9 | Seeking (drag 20x, 30 clicks, 10 s key hold) | 34.33 | 41.2 | 49.3 | 0.32 | 18.86 | 14.9 | 0.25 | 72 | played, sought |
+| 10 | Resize / move / section switching | 27.97 | 39.31 | 42.58 | 1.11 | 14.9 | 11.68 | 0.28 | 22 | - |
