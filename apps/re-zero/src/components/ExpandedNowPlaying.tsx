@@ -26,7 +26,6 @@ import {
   sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
-import { isMobileRuntime } from '@/mobile/mode';
 import {
   findOfflineEntry,
   isTrackDownloading,
@@ -87,9 +86,7 @@ export const ExpandedNowPlaying: React.FC = () => {
   const isFavorited = Boolean(track && (favoriteIds[track.identifier] || player.isFavorited));
   const isDownloaded = Boolean(track && findOfflineEntry(offlineById, track));
   const isDownloading = Boolean(track && isTrackDownloading(downloadingIds, track));
-  const canDownload = Boolean(
-    track && isMobileRuntime() && track.source !== 'local' && !track.isStream,
-  );
+  const canDownload = Boolean(track && track.source !== 'local' && !track.isStream);
   const dark = isDarkTheme(theme);
 
   useEffect(() => {

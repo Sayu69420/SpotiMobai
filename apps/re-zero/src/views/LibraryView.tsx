@@ -35,12 +35,9 @@ import { stripEmojis, type PlaylistTrack } from '@kaijin-re-zero/shared';
 import cachedCoverImg from '@/assets/cached-cover.png';
 import likedCoverImg from '@/assets/liked-cover.png';
 import { ArtworkImage } from '@/components/ArtworkImage';
-import { SolidDatabaseIcon } from '@/components/SolidIcons';
 import { TrackRow } from '@/components/TrackRow';
 import { VirtualList } from '@/components/VirtualList';
 import { formatDurationSummary, formatFileSize } from '@/lib/format';
-import { isMobileRuntime } from '@/mobile/mode';
-import { useConnectionStore } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -124,9 +121,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const reorderPlaylistTracks = useLibraryStore((s) => s.reorderPlaylistTracks);
   const importPlaylist = useLibraryStore((s) => s.importPlaylist);
 
-  const showCachedInLibrary = useConnectionStore((s) => s.preferences.showCachedInLibrary ?? false);
-  const mobile = useMemo(() => isMobileRuntime(), []);
-  const showOfflineTab = mobile || showCachedInLibrary;
   const currentTrackId = usePlayerStore((s) => s.player.currentTrack?.identifier ?? null);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -177,10 +171,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [initialTab, initialPlaylistId]);
 
   useEffect(() => {
-    if (showOfflineTab || activeTab === 'cached') {
-      void fetchCachedTracks();
-    }
-  }, [showOfflineTab, activeTab, fetchCachedTracks]);
+    void fetchCachedTracks();
+  }, [activeTab, fetchCachedTracks]);
 
   // Fetch playlist details when selectedId changes
   useEffect(() => {
@@ -364,43 +356,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </button>
 
-          {showOfflineTab && (
-            <button
-              type="button"
-              onClick={handleSelectCached}
-              className={`mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+          <button
+            type="button"
+            onClick={handleSelectCached}
+            className={`mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+              activeTab === 'cached'
+                ? 'bg-[#111111] text-white shadow-xs dark:bg-[#F5F5F7] dark:text-[#111111]'
+                : 'text-[#111111] hover:bg-black/[0.045] dark:text-[#F5F5F7] dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                 activeTab === 'cached'
-                  ? 'bg-[#111111] text-white shadow-xs dark:bg-[#F5F5F7] dark:text-[#111111]'
-                  : 'text-[#111111] hover:bg-black/[0.045] dark:text-[#F5F5F7] dark:hover:bg-white/[0.06]'
+                  ? 'bg-white/15 text-white dark:bg-black/10 dark:text-[#111111]'
+                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
               }`}
             >
-              <span
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+              <Download size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13.5px] font-semibold leading-tight">
+                Offline
+              </p>
+              <p
+                className={`mt-0.5 text-[11.5px] ${
                   activeTab === 'cached'
-                    ? 'bg-white/15 text-white dark:bg-black/10 dark:text-[#111111]'
-                    : mobile
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                    ? 'opacity-70'
+                    : 'text-[#6E6E73] dark:text-[#98989F]'
                 }`}
               >
-                {mobile ? <Download size={15} /> : <SolidDatabaseIcon size={15} />}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13.5px] font-semibold leading-tight">
-                  {mobile ? 'Offline' : 'Cached Songs'}
-                </p>
-                <p
-                  className={`mt-0.5 text-[11.5px] ${
-                    activeTab === 'cached'
-                      ? 'opacity-70'
-                      : 'text-[#6E6E73] dark:text-[#98989F]'
-                  }`}
-                >
-                  {cachedTracks.length} {cachedTracks.length === 1 ? 'track' : 'tracks'}
-                </p>
-              </div>
-            </button>
-          )}
+                {cachedTracks.length} {cachedTracks.length === 1 ? 'track' : 'tracks'}
+              </p>
+            </div>
+          </button>
         </div>
 
         {/* Playlists section header */}
@@ -596,12 +584,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
-                      {mobile
-                        ? 'Saved on Device • Plays Without Internet'
-                        : 'Local Disk Cache • Instant Replay'}
+                      Saved on Device • Plays Without Internet
                     </p>
                     <h1 className="mt-0.5 text-[26px] font-bold tracking-tight text-[#111111] dark:text-[#F5F5F7]">
-                      {mobile ? 'Offline Downloads' : 'Cached Songs'}
+                      Offline Downloads
                     </h1>
                     <p className="mt-0.5 text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
                       {cachedTracks.length} {cachedTracks.length === 1 ? 'track' : 'tracks'}
@@ -641,7 +627,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     type="text"
                     value={filterText}
                     onChange={(e) => setFilterText(e.target.value)}
-                    placeholder={mobile ? 'Filter offline songs…' : 'Filter cached songs…'}
+                    placeholder="Filter offline songs…"
                     className="h-9 w-full rounded-full border border-black/[0.07] bg-[#F5F5F7] pl-8 pr-3 text-[12.5px] outline-none focus:border-black/25 focus:bg-white dark:border-white/[0.09] dark:bg-white/[0.06] dark:focus:border-white/25 dark:focus:bg-[#202024]"
                   />
                 </div>
@@ -652,26 +638,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {loadingCachedTracks ? (
                 <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[#6E6E73] dark:text-[#98989F]">
                   <Loader2 size={18} className="animate-spin" />
-                  {mobile ? 'Loading offline downloads…' : 'Loading cached songs…'}
+                  Loading offline downloads…
                 </div>
               ) : filteredCachedTracks.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 py-16 text-center">
-                  {mobile ? (
-                    <Download size={28} className="text-[#6E6E73]/35 dark:text-[#98989F]/35" />
-                  ) : (
-                    <SolidDatabaseIcon size={28} className="text-[#6E6E73]/35 dark:text-[#98989F]/35" />
-                  )}
+                  <Download size={28} className="text-[#6E6E73]/35 dark:text-[#98989F]/35" />
                   <p className="text-[14px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                    {cachedTracks.length === 0
-                      ? mobile
-                        ? 'No offline songs yet'
-                        : 'No cached songs yet'
-                      : 'No matching tracks'}
+                    {cachedTracks.length === 0 ? 'No offline songs yet' : 'No matching tracks'}
                   </p>
                   <p className="max-w-[300px] text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    {mobile
-                      ? 'Tap the download icon on any song in Search, Home, Library, or Now Playing to save it for offline playback.'
-                      : 'Songs you play on This PC are automatically cached for instant replay.'}
+                    Tap the download icon on any song in Search, Home, Library, or Now Playing to save it for offline playback.
                   </p>
                 </div>
               ) : (
@@ -686,7 +662,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       isCurrent={currentTrackId === track.identifier}
                       subtitleExtra={formatFileSize(track.sizeBytes)}
                       onPlayNow={() => void playTrack(track, 'now')}
-                      onRemove={mobile ? () => void removeOfflineTrack(track.cacheKey) : undefined}
+                      onRemove={() => void removeOfflineTrack(track.cacheKey)}
                       removeLabel="Remove offline download"
                     />
                   )}

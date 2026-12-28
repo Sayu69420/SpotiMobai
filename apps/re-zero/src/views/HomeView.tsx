@@ -39,7 +39,6 @@ import {
   formatDurationSummary,
   resolveArtworkUrl,
 } from '@/lib/format';
-import { isMobileRuntime } from '@/mobile/mode';
 import { useConnectionStore } from '@/store/useConnectionStore';
 import {
   findOfflineEntry,
@@ -209,7 +208,7 @@ const TrackCard: React.FC<TrackCardProps> = ({ track, badge, index = 0, onPlay, 
   const isDownloaded = useLibraryStore((s) => Boolean(findOfflineEntry(s.offlineById, track)));
   const isDownloading = useLibraryStore((s) => isTrackDownloading(s.downloadingIds, track));
   const downloadTrack = useLibraryStore((s) => s.downloadTrack);
-  const canDownload = isMobileRuntime() && track.source !== 'local' && !track.isStream;
+  const canDownload = track.source !== 'local' && !track.isStream;
   const displayTitle = sanitizeTrackTitle(track.title, track.author);
   const displayAuthor = sanitizeArtistName(track.author);
 
@@ -486,8 +485,8 @@ export const HomeView: React.FC = () => {
           </div>
         )}
 
-        {/* Mobile Offline Downloads Quick Carousel */}
-        {isMobileRuntime() && cachedTracks.length > 0 && (
+        {/* Offline Downloads Quick Carousel */}
+        {cachedTracks.length > 0 && (
           <CarouselSection
             title="Offline Downloads"
             subtitle="Saved on your device • Ready without internet"

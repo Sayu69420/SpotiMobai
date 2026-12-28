@@ -104,11 +104,36 @@ const reZeroApi = {
       error?: string;
       fileName?: string;
       dataUrl?: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      sizeBytes?: number;
+      animated?: boolean;
       width?: number;
       height?: number;
     }> => ipcRenderer.invoke('backgrounds:pick-and-import'),
     readDataUrl: (fileName: string): Promise<string | null> =>
       ipcRenderer.invoke('backgrounds:read-data-url', fileName),
+    getActiveMeta: (): Promise<{
+      active: boolean;
+      fileName?: string;
+      dataUrl?: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      animated?: boolean;
+    } | null> => ipcRenderer.invoke('backgrounds:get-active-meta'),
+    listLibrary: (): Promise<
+      Array<{
+        id: string;
+        label: string;
+        subtitle?: string;
+        fileName: string;
+        dataUrl: string;
+        mediaType: 'image' | 'video';
+        mimeType: string;
+        sizeBytes?: number;
+        animated?: boolean;
+      }>
+    > => ipcRenderer.invoke('backgrounds:list-library'),
     clear: (): Promise<boolean> => ipcRenderer.invoke('backgrounds:clear'),
   },
   backend: {

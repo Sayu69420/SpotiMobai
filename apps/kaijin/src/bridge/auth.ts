@@ -71,10 +71,12 @@ export function createAuthPreHandler(expectedToken: string) {
       return;
     }
 
-    // Allow ?token= specifically for <img>/<audio> GET streams and sendBeacon POST commits
+    // Allow ?token= specifically for <img>/<audio>/<video> GET/HEAD streams and sendBeacon POST commits
     const allowQueryToken =
-      (req.method === 'GET' &&
-        (rawUrl.startsWith('/api/local/artwork/') || rawUrl === '/api/audio/stream')) ||
+      ((req.method === 'GET' || req.method === 'HEAD') &&
+        (rawUrl.startsWith('/api/local/artwork/') ||
+          rawUrl === '/api/audio/stream' ||
+          rawUrl.startsWith('/api/bg/live/'))) ||
       (req.method === 'POST' && (rawUrl === '/api/history/commit' || rawUrl === '/api/session'));
 
     const provided = extractRequestToken(req, allowQueryToken);

@@ -137,7 +137,7 @@ import {
   patchAppSettings,
   patchProfileSettings,
 } from './repos';
-import { isNativeCapacitor } from './mode';
+import { isNativeCapacitor, isTauriDesktop } from './mode';
 import { getMobileFetchProxyBase } from './net';
 import { ReZeroNative, type NativeLocalAudioFile } from './nativePlugin';
 import { storeGetJson, storeRemove, storeSetJson } from './storage';
@@ -480,7 +480,7 @@ export class MobileEngine {
     const status = this.audioSourceService.getStatus();
     return {
       bridgePort: status.proxyPort ?? DEFAULT_BRIDGE_PORT,
-      musicDir: s.musicDir || DEFAULT_MUSIC_DIR,
+      musicDir: s.musicDir || (isTauriDesktop() ? '' : DEFAULT_MUSIC_DIR),
       defaultVolume: this.defaultVolume,
       audioEngineReady: this.isAudioEngineReady(),
       spotifyConfigured: this.audioSourceService.spotifyProvider.isOAuthConfigured(),
@@ -945,6 +945,33 @@ export class MobileEngine {
   private async scanLocalFilesNative(
     force: boolean,
   ): Promise<{ files: LocalAudioFile[]; musicDir: string | null }> {
+    if (isTauriDesktop()) {
+      try {
+        const internals = (
+          window as unknown as {
+            __TAURI_INTERNALS__?: {
+              invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+            };
+          }
+        ).__TAURI_INTERNALS__;
+        if (!internals?.invoke) return { files: [], musicDir: null };
+        const dirPath = getAppSettings().musicDir || '';
+        const res = await internals.invoke<{ files?: NativeLocalAudioFile[]; musicDir?: string }>(
+          'scan_local_audio',
+          { dirPath: dirPath || null },
+        );
+        const rawFiles = Array.isArray(res?.files) ? res.files : [];
+        const files: LocalAudioFile[] = [];
+        for (const raw of rawFiles) {
+          const mapped = toLocalAudioFile(raw);
+          if (mapped) files.push(mapped);
+        }
+        return { files, musicDir: typeof res?.musicDir === 'string' ? res.musicDir : null };
+      } catch (err) {
+        log.warn('Desktop Rust local music scan failed:', err);
+        return { files: [], musicDir: null };
+      }
+    }
     if (!isNativeCapacitor()) return { files: [], musicDir: null };
     try {
       const res = await ReZeroNative.scanLocalFiles({ force });

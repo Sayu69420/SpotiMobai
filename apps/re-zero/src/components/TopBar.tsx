@@ -140,7 +140,21 @@ export const TopBar: React.FC = () => {
   const proxyPort = audioEngine?.proxyPort ?? backendStatus?.proxyPort ?? bridgeSettings?.bridgePort ?? null;
 
   return (
-    <header className="app-drag flex h-11 shrink-0 items-center justify-between gap-2 px-0.5 select-none">
+    <header
+      data-tauri-drag-region
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        const target = e.target as Element | null;
+        if (target?.closest('button, input, a, .app-no-drag')) return;
+        void window.reZero?.windowControls.startDragging?.();
+      }}
+      onDoubleClick={(e) => {
+        const target = e.target as Element | null;
+        if (target?.closest('button, input, a, .app-no-drag')) return;
+        void window.reZero?.windowControls.toggleMaximize?.();
+      }}
+      className="app-drag flex h-11 shrink-0 items-center justify-between gap-2 px-0.5 select-none"
+    >
       {/* Left draggable area + Command Palette trigger + Compact Engine Status Pill */}
       <div className="flex h-full min-w-0 flex-1 items-center gap-2">
         <button

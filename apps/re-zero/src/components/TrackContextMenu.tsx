@@ -25,7 +25,6 @@ import {
   computeContextMenuPosition,
   computeSubmenuSide,
 } from '@/lib/contextMenuPosition';
-import { isMobileRuntime } from '@/mobile/mode';
 import {
   findOfflineEntry,
   isTrackDownloading,
@@ -149,7 +148,7 @@ export const TrackContextMenu: React.FC = () => {
           closeMenu();
         },
       },
-      ...(isMobileRuntime() && track.source !== 'local' && !track.isStream
+      ...(track.source !== 'local' && !track.isStream
         ? [
             {
               id: 'offline-download',

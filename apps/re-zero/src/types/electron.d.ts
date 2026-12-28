@@ -135,6 +135,7 @@ export interface ReZeroElectronApi {
     toggleMaximize: () => Promise<boolean>;
     close: () => Promise<void>;
     isMaximized: () => Promise<boolean>;
+    startDragging?: () => Promise<void>;
     onMaximizedChange: (cb: (isMaximized: boolean) => void) => () => void;
     setMiniMode: (enabled: boolean) => Promise<boolean>;
     isMiniMode: () => Promise<boolean>;

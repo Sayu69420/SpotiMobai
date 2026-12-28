@@ -49,8 +49,9 @@ if (appPaths.isPortable) {
 }
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB safety cap
-const MAX_CUSTOM_BG_BYTES = 15 * 1024 * 1024; // 15 MB upload safety cap
-const MAX_CUSTOM_BG_DIM = 2560; // Downscale larger uploads to <= 2560px
+const MAX_CUSTOM_BG_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB image/GIF safety cap
+const MAX_CUSTOM_BG_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB live video safety cap
+const MAX_CUSTOM_BG_DIM = 2560; // Downscale larger static images to <= 2560px
 const ARTWORK_CACHE_MAX_FILES = 400;
 const ARTWORK_CACHE_MAX_BYTES = 80 * 1024 * 1024; // 80 MB
 
@@ -68,30 +69,71 @@ function getBackgroundsDir(): string {
   return appPaths.backgroundsDir;
 }
 
-function detectImageMagic(buf: Buffer): { mime: string; ext: string } | null {
-  if (buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { mime: 'image/png', ext: 'png' };
+interface DetectedBgMedia {
+  mime: string;
+  ext: string;
+  mediaType: 'image' | 'video';
+  animated: boolean;
+}
+
+function detectBgMediaMagic(buf: Buffer): DetectedBgMedia | null {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mime: 'image/png', ext: 'png', mediaType: 'image', animated: false };
   }
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { mime: 'image/jpeg', ext: 'jpg' };
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg', mediaType: 'image', animated: false };
   }
   if (
-    buf[0] === 0x52 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x46 &&
-    buf[8] === 0x57 &&
-    buf[9] === 0x45 &&
-    buf[10] === 0x42 &&
-    buf[11] === 0x50
+    buf.length >= 6 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buf.subarray(0, 6).toString('ascii') === 'GIF89a')
   ) {
-    return { mime: 'image/webp', ext: 'webp' };
+    return { mime: 'image/gif', ext: 'gif', mediaType: 'image', animated: true };
   }
-  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
-    return { mime: 'image/gif', ext: 'gif' };
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    const animated = buf.includes(Buffer.from('ANIM'));
+    return { mime: 'image/webp', ext: 'webp', mediaType: 'image', animated };
+  }
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return { mime: 'video/mp4', ext: 'mp4', mediaType: 'video', animated: true };
+  }
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { mime: 'video/webm', ext: 'webm', mediaType: 'video', animated: true };
   }
   return null;
+}
+
+async function readHeaderBytes(filePath: string, maxLen = 4096): Promise<Buffer> {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(maxLen);
+    const { bytesRead } = await fh.read(buf, 0, maxLen, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+async function sha1File(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha1');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+function buildDesktopBgUrl(fileName: string): string | null {
+  const runtime = engineHost?.getRuntimeUrl();
+  if (!runtime?.bridgeUrl) return null;
+  const base = runtime.bridgeUrl.replace(/\/+$/, '');
+  const tokenQuery = runtime.bridgeToken ? `?token=${encodeURIComponent(runtime.bridgeToken)}` : '';
+  return `${base}/api/bg/live/${encodeURIComponent(fileName)}${tokenQuery}`;
 }
 
 function isLocalOrigin(rawOrigin: string | undefined | null): boolean {
@@ -1005,9 +1047,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle('backgrounds:pick-and-import', async () => {
     const targetWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const options: Electron.OpenDialogOptions = {
-      title: 'Choose Custom Background Image',
+      title: 'Choose Live or Custom Background',
       properties: ['openFile'],
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      filters: [
+        {
+          name: 'Live & Custom Backgrounds',
+          extensions: ['mp4', 'm4v', 'webm', 'gif', 'webp', 'png', 'jpg', 'jpeg'],
+        },
+        { name: 'Live Videos', extensions: ['mp4', 'm4v', 'webm'] },
+        { name: 'Images & Animated GIFs', extensions: ['gif', 'webp', 'png', 'jpg', 'jpeg'] },
+      ],
     };
     const result = targetWindow
       ? await dialog.showOpenDialog(targetWindow, options)
@@ -1023,64 +1072,94 @@ function registerIpcHandlers(): void {
       if (!stat.isFile()) {
         return { ok: false, error: 'Selected path is not a file.' };
       }
-      if (stat.size === 0 || stat.size > MAX_CUSTOM_BG_BYTES) {
-        return { ok: false, error: 'Image must be between 1 byte and 15 MB.' };
+      if (stat.size === 0) {
+        return { ok: false, error: 'Selected file is empty.' };
       }
 
-      const rawBuffer = await fs.promises.readFile(sourcePath);
-      const magic = detectImageMagic(rawBuffer);
+      const headerBuf = await readHeaderBytes(sourcePath, 4096);
+      const magic = detectBgMediaMagic(headerBuf);
       if (!magic) {
-        return { ok: false, error: 'Unsupported or invalid image file (PNG, JPEG, WebP, or GIF required).' };
+        return {
+          ok: false,
+          error: 'Unsupported media file (MP4, WebM, GIF, WebP, PNG, or JPEG required).',
+        };
       }
 
-      let finalBuffer: Buffer = rawBuffer;
-      let finalMime = magic.mime;
-      let finalExt = magic.ext;
-      let width = 0;
-      let height = 0;
-
-      // Downscale oversized images (> 2560px) using Electron nativeImage when decodable
-      if (magic.ext !== 'gif') {
-        try {
-          const img = nativeImage.createFromBuffer(rawBuffer);
-          if (!img.isEmpty()) {
-            const size = img.getSize();
-            width = size.width;
-            height = size.height;
-            const maxDim = Math.max(size.width, size.height);
-            if (maxDim > MAX_CUSTOM_BG_DIM) {
-              const scale = MAX_CUSTOM_BG_DIM / maxDim;
-              const targetW = Math.max(1, Math.round(size.width * scale));
-              const targetH = Math.max(1, Math.round(size.height * scale));
-              const resized = img.resize({ width: targetW, height: targetH, quality: 'good' });
-              if (!resized.isEmpty()) {
-                if (magic.ext === 'png') {
-                  finalBuffer = resized.toPNG();
-                  finalMime = 'image/png';
-                  finalExt = 'png';
-                } else {
-                  finalBuffer = resized.toJPEG(90);
-                  finalMime = 'image/jpeg';
-                  finalExt = 'jpg';
-                }
-                width = targetW;
-                height = targetH;
-              }
-            }
-          }
-        } catch {
-          // If nativeImage cannot decode (e.g. certain WebP files), fall back safely to raw validated bytes
-        }
+      const maxBytes =
+        magic.mediaType === 'video' ? MAX_CUSTOM_BG_VIDEO_BYTES : MAX_CUSTOM_BG_IMAGE_BYTES;
+      if (stat.size > maxBytes) {
+        return {
+          ok: false,
+          error:
+            magic.mediaType === 'video'
+              ? 'Live video background must be under 150 MB.'
+              : 'Image or GIF background must be under 25 MB.',
+        };
       }
 
-      const hash = crypto.createHash('sha1').update(finalBuffer).digest('hex').slice(0, 12);
-      const fileName = `bg-${hash}.${finalExt}`;
       const bgDir = getBackgroundsDir();
       await fs.promises.mkdir(bgDir, { recursive: true });
-      const destPath = path.join(bgDir, fileName);
-      await fs.promises.writeFile(destPath, finalBuffer);
 
-      // Clean up old background files so userData doesn't accumulate orphaned images
+      let fileName = '';
+      let finalMime = magic.mime;
+      let sizeBytes = stat.size;
+      let width = 0;
+      let height = 0;
+      let fallbackDataUrl: string | null = null;
+
+      if (magic.mediaType === 'video') {
+        const hash = (await sha1File(sourcePath)).slice(0, 12);
+        fileName = `bg-${hash}.${magic.ext}`;
+        const destPath = path.join(bgDir, fileName);
+        await fs.promises.copyFile(sourcePath, destPath);
+      } else {
+        const rawBuffer = await fs.promises.readFile(sourcePath);
+        let finalBuffer: Buffer = rawBuffer;
+        let finalExt = magic.ext;
+
+        // Downscale oversized static images (> 2560px) while keeping animated GIF/WebP intact
+        if (!magic.animated) {
+          try {
+            const img = nativeImage.createFromBuffer(rawBuffer);
+            if (!img.isEmpty()) {
+              const size = img.getSize();
+              width = size.width;
+              height = size.height;
+              const maxDim = Math.max(size.width, size.height);
+              if (maxDim > MAX_CUSTOM_BG_DIM) {
+                const scale = MAX_CUSTOM_BG_DIM / maxDim;
+                const targetW = Math.max(1, Math.round(size.width * scale));
+                const targetH = Math.max(1, Math.round(size.height * scale));
+                const resized = img.resize({ width: targetW, height: targetH, quality: 'good' });
+                if (!resized.isEmpty()) {
+                  if (magic.ext === 'png') {
+                    finalBuffer = resized.toPNG();
+                    finalMime = 'image/png';
+                    finalExt = 'png';
+                  } else {
+                    finalBuffer = resized.toJPEG(90);
+                    finalMime = 'image/jpeg';
+                    finalExt = 'jpg';
+                  }
+                  width = targetW;
+                  height = targetH;
+                }
+              }
+            }
+          } catch {
+            // Fall back to raw validated bytes
+          }
+        }
+
+        const hash = crypto.createHash('sha1').update(finalBuffer).digest('hex').slice(0, 12);
+        fileName = `bg-${hash}.${finalExt}`;
+        const destPath = path.join(bgDir, fileName);
+        await fs.promises.writeFile(destPath, finalBuffer);
+        sizeBytes = finalBuffer.byteLength;
+        fallbackDataUrl = `data:${finalMime};base64,${finalBuffer.toString('base64')}`;
+      }
+
+      // Clean up old bg-* files so userData doesn't accumulate orphaned backgrounds
       try {
         const existing = await fs.promises.readdir(bgDir);
         for (const name of existing) {
@@ -1092,12 +1171,38 @@ function registerIpcHandlers(): void {
         // Non-critical cleanup
       }
 
-      const dataUrl = `data:${finalMime};base64,${finalBuffer.toString('base64')}`;
-      return { ok: true, fileName, dataUrl, width, height };
+      const activeMeta = {
+        fileName,
+        mime: finalMime,
+        mediaType: magic.mediaType,
+        sizeBytes,
+        updatedAtMs: Date.now(),
+        animated: magic.animated,
+      };
+      await fs.promises
+        .writeFile(path.join(bgDir, 'active.json'), JSON.stringify(activeMeta, null, 2), 'utf8')
+        .catch(() => undefined);
+
+      const mediaUrl = buildDesktopBgUrl(fileName) ?? fallbackDataUrl;
+      if (!mediaUrl) {
+        return { ok: false, error: 'Local media server is not ready yet. Please try again.' };
+      }
+
+      return {
+        ok: true,
+        fileName,
+        dataUrl: mediaUrl,
+        mediaType: magic.mediaType,
+        mimeType: finalMime,
+        sizeBytes,
+        animated: magic.animated,
+        width,
+        height,
+      };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Failed to import background image.',
+        error: err instanceof Error ? err.message : 'Failed to import background.',
       };
     }
   });
@@ -1105,21 +1210,94 @@ function registerIpcHandlers(): void {
   ipcMain.handle('backgrounds:read-data-url', async (_event, rawFileName: string) => {
     if (typeof rawFileName !== 'string' || !rawFileName.trim()) return null;
     const safeName = path.basename(rawFileName.trim());
-    if (!/^bg-[a-f0-9]{8,40}\.(png|jpg|webp|gif)$/i.test(safeName)) {
+    if (!/^(?:bg-[a-f0-9]{8,40}|lib-[a-z0-9._-]+)\.(png|jpg|jpeg|webp|gif|mp4|m4v|webm)$/i.test(safeName)) {
       return null;
     }
     try {
       const fullPath = path.join(getBackgroundsDir(), safeName);
       const stat = await fs.promises.stat(fullPath);
-      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_CUSTOM_BG_BYTES) {
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_CUSTOM_BG_VIDEO_BYTES) {
         return null;
       }
-      const buf = await fs.promises.readFile(fullPath);
-      const magic = detectImageMagic(buf);
-      if (!magic) return null;
-      return `data:${magic.mime};base64,${buf.toString('base64')}`;
+      const liveUrl = buildDesktopBgUrl(safeName);
+      if (liveUrl) return liveUrl;
+
+      // Base64 fallback only for small images when bridge is not running
+      if (stat.size <= MAX_CUSTOM_BG_IMAGE_BYTES) {
+        const buf = await fs.promises.readFile(fullPath);
+        const magic = detectBgMediaMagic(buf);
+        if (magic && magic.mediaType === 'image') {
+          return `data:${magic.mime};base64,${buf.toString('base64')}`;
+        }
+      }
+      return null;
     } catch {
       return null;
+    }
+  });
+
+  ipcMain.handle('backgrounds:get-active-meta', async () => {
+    try {
+      const bgDir = getBackgroundsDir();
+      const raw = await fs.promises.readFile(path.join(bgDir, 'active.json'), 'utf8');
+      const meta = JSON.parse(raw) as {
+        fileName?: string;
+        mime?: string;
+        mediaType?: 'image' | 'video';
+        animated?: boolean;
+      };
+      if (!meta?.fileName) return { active: false };
+      const fullPath = path.join(bgDir, path.basename(meta.fileName));
+      if (!fs.existsSync(fullPath)) return { active: false };
+      const dataUrl = buildDesktopBgUrl(meta.fileName);
+      return {
+        active: true,
+        fileName: meta.fileName,
+        dataUrl: dataUrl ?? undefined,
+        mediaType: meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image'),
+        mimeType: meta.mime,
+        animated: meta.animated,
+      };
+    } catch {
+      return { active: false };
+    }
+  });
+
+  ipcMain.handle('backgrounds:list-library', async () => {
+    try {
+      const bgDir = getBackgroundsDir();
+      const raw = await fs.promises.readFile(path.join(bgDir, 'library.json'), 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === 'object' && typeof (item as { fileName?: unknown }).fileName === 'string'),
+        )
+        .map((item) => {
+          const fileName = path.basename(String(item.fileName));
+          const mediaType: 'image' | 'video' =
+            item.mediaType === 'video' || /\.(mp4|m4v|webm)$/i.test(fileName) ? 'video' : 'image';
+          return {
+            id: typeof item.id === 'string' ? item.id : fileName,
+            label: typeof item.label === 'string' ? item.label : fileName,
+            subtitle: typeof item.subtitle === 'string' ? item.subtitle : undefined,
+            fileName,
+            dataUrl: buildDesktopBgUrl(fileName) ?? '',
+            mediaType,
+            mimeType:
+              typeof item.mimeType === 'string'
+                ? item.mimeType
+                : mediaType === 'video'
+                  ? 'video/mp4'
+                  : 'image/png',
+            sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+            animated: typeof item.animated === 'boolean' ? item.animated : mediaType === 'video',
+          };
+        })
+        .filter((item) => Boolean(item.dataUrl) && fs.existsSync(path.join(bgDir, item.fileName)));
+    } catch {
+      return [];
     }
   });
 
@@ -1128,7 +1306,7 @@ function registerIpcHandlers(): void {
       const bgDir = getBackgroundsDir();
       const names = await fs.promises.readdir(bgDir).catch(() => [] as string[]);
       for (const name of names) {
-        if (name.startsWith('bg-')) {
+        if (name.startsWith('bg-') || name === 'active.json') {
           await fs.promises.unlink(path.join(bgDir, name)).catch(() => {});
         }
       }

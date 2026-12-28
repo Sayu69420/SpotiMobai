@@ -16,7 +16,6 @@ import {
   type Track,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
-import { isMobileRuntime } from '@/mobile/mode';
 import { useConnectionStore } from '@/store/useConnectionStore';
 import {
   findOfflineEntry,
@@ -66,7 +65,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const pushRoute = useUiStore((s) => s.pushRoute);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const canDownload = isMobileRuntime() && track.source !== 'local' && !track.isStream;
+  const canDownload = track.source !== 'local' && !track.isStream;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);

@@ -79,6 +79,58 @@ function hashKey(cacheKey: string): string {
   return crypto.createHash('sha1').update(cacheKey).digest('hex');
 }
 
+function extractYoutubeId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  for (const prefix of ['yt:', 'ytmusic:', 'youtube:']) {
+    if (trimmed.startsWith(prefix)) {
+      const rest = trimmed.slice(prefix.length);
+      if (/^[A-Za-z0-9_-]{11}$/.test(rest)) return rest;
+    }
+  }
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      const seg = u.pathname.replace(/^\/+/, '').split('/')[0];
+      if (seg && /^[A-Za-z0-9_-]{11}$/.test(seg)) return seg;
+    }
+    if (host.includes('youtube.com')) {
+      const v = u.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function toCachedTrackEntry(meta: CachedAudioMetadata): CachedTrackEntry {
+  return {
+    encoded: '',
+    identifier: meta.track.identifier,
+    title: meta.track.title,
+    author: meta.track.author,
+    durationMs: meta.track.durationMs,
+    isStream: false,
+    isSeekable: true,
+    uri: meta.track.uri,
+    artworkUrl: meta.track.artworkUrl,
+    source: meta.track.source,
+    isrc: null,
+    localPath: null,
+    requester: null,
+    loudnessDb: meta.loudnessDb ?? null,
+    cacheKey: meta.cacheKey,
+    sizeBytes: meta.sizeBytes,
+    cachedAt: meta.cachedAt,
+    lastAccessedAt: new Date(meta.lastAccessedAt || Date.now()).toISOString(),
+    codec: meta.codec,
+  };
+}
+
 function parseMaxSizeGb(raw: string | null): CacheMaxSizeGb {
   if (raw === 'unlimited' || raw === 'null' || raw === '0') return null;
   if (raw === '1') return 1;
@@ -109,6 +161,7 @@ export class MediaCacheService {
   private readonly artworkDir: string;
   private readonly lyricsDir: string;
   private readonly inFlightDownloads = new Set<string>();
+  private readonly explicitDownloadPromises = new Map<string, Promise<void>>();
   private readonly hotBuffers = new Map<
     string,
     { buffer: Buffer; meta: CachedAudioMetadata; lastAccessAt: number }
@@ -234,6 +287,142 @@ export class MediaCacheService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Looks up a cached track by identifier, URI, or canonical YouTube ID across opus/aac keys.
+   */
+  findAudioEntryByTrack(identifier?: string, uri?: string): CachedAudioHit | null {
+    const idTrim = (identifier ?? '').trim();
+    const uriTrim = (uri ?? '').trim();
+    if (!idTrim && !uriTrim) return null;
+
+    const candidates: string[] = [];
+    if (uriTrim) candidates.push(`${uriTrim}::opus`, `${uriTrim}::aac`);
+    if (idTrim) candidates.push(`${idTrim}::opus`, `${idTrim}::aac`);
+    for (const key of candidates) {
+      const hit = this.getAudioEntry(key);
+      if (hit) return hit;
+    }
+
+    const queryYt = extractYoutubeId(idTrim) ?? extractYoutubeId(uriTrim);
+    try {
+      const files = fs.readdirSync(this.audioDir);
+      for (const name of files) {
+        if (!name.endsWith('.meta.json')) continue;
+        const metaPath = path.join(this.audioDir, name);
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as CachedAudioMetadata;
+          if (!meta || typeof meta.ext !== 'string') continue;
+          const matchesId = Boolean(idTrim && meta.track.identifier === idTrim);
+          const matchesUri = Boolean(uriTrim && meta.track.uri === uriTrim);
+          const recYt = extractYoutubeId(meta.track.identifier) ?? extractYoutubeId(meta.track.uri);
+          const matchesYt = Boolean(queryYt && recYt && queryYt === recYt);
+          if (!matchesId && !matchesUri && !matchesYt) continue;
+
+          const filePath = path.join(this.audioDir, `${meta.hash}${meta.ext}`);
+          if (!fs.existsSync(filePath)) continue;
+          const stat = fs.statSync(filePath);
+          if (stat.size <= 0) continue;
+          return { filePath, meta };
+        } catch {
+          // skip corrupt meta
+        }
+      }
+    } catch {
+      // ignore missing dir
+    }
+    return null;
+  }
+
+  /**
+   * Explicitly downloads and commits a track to disk for offline playback, returning the saved entry.
+   */
+  async downloadTrackNow(
+    cacheKey: string,
+    resolved: Pick<
+      ResolvedAudioStream,
+      | 'url'
+      | 'userAgent'
+      | 'contentType'
+      | 'contentLength'
+      | 'codec'
+      | 'bitrateKbps'
+      | 'sampleRate'
+      | 'itag'
+      | 'loudnessDb'
+    >,
+    trackHint: CacheTrackHint,
+  ): Promise<CachedTrackEntry> {
+    const existing = this.getAudioEntry(cacheKey);
+    if (existing) {
+      return toCachedTrackEntry(existing.meta);
+    }
+
+    let pending = this.explicitDownloadPromises.get(cacheKey);
+    if (!pending) {
+      pending = this.downloadAndCommit(cacheKey, resolved, trackHint).finally(() => {
+        this.explicitDownloadPromises.delete(cacheKey);
+      });
+      this.explicitDownloadPromises.set(cacheKey, pending);
+    }
+    await pending;
+
+    const saved = this.getAudioEntry(cacheKey);
+    if (!saved) {
+      throw new Error('Failed to download track audio to local offline cache.');
+    }
+    return toCachedTrackEntry(saved.meta);
+  }
+
+  async deleteAudioEntry(cacheKeyOrId: string): Promise<boolean> {
+    const key = cacheKeyOrId.trim();
+    if (!key) return false;
+    const queryYt = extractYoutubeId(key);
+    let removed = false;
+    try {
+      const files = await fs.promises.readdir(this.audioDir);
+      for (const name of files) {
+        if (!name.endsWith('.meta.json')) continue;
+        const metaPath = path.join(this.audioDir, name);
+        try {
+          const meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8')) as CachedAudioMetadata;
+          const recYt = extractYoutubeId(meta.track.identifier) ?? extractYoutubeId(meta.track.uri);
+          const match =
+            meta.cacheKey === key ||
+            meta.hash === key ||
+            meta.track.identifier === key ||
+            Boolean(queryYt && recYt && queryYt === recYt);
+          if (!match) continue;
+          removed = true;
+          this.hotBuffers.delete(meta.cacheKey);
+          const dataPath = path.join(this.audioDir, `${meta.hash}${meta.ext}`);
+          await fs.promises.unlink(dataPath).catch(() => undefined);
+          await fs.promises.unlink(metaPath).catch(() => undefined);
+        } catch {
+          // ignore corrupt entry
+        }
+      }
+    } catch {
+      // ignore missing dir
+    }
+    return removed;
+  }
+
+  async clearAudioEntries(): Promise<number> {
+    this.hotBuffers.clear();
+    let count = 0;
+    try {
+      const files = await fs.promises.readdir(this.audioDir);
+      for (const name of files) {
+        if (name.endsWith('.part')) continue;
+        if (name.endsWith('.meta.json')) count += 1;
+        await fs.promises.unlink(path.join(this.audioDir, name)).catch(() => undefined);
+      }
+    } catch {
+      // ignore missing dir
+    }
+    return count;
   }
 
   /**

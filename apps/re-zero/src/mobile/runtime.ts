@@ -29,11 +29,25 @@ import {
   type ProxyResolvedStream,
 } from './engine';
 import { getRecentLogs } from './logger';
-import { isNativeCapacitor } from './mode';
+import { isNativeCapacitor, isTauriDesktop } from './mode';
 import { setMobileFetchProxyBase } from './net';
 import { ReZeroNative, type NativeStreamInfo } from './nativePlugin';
 import { EngineError } from './repos';
 import type { ProviderUrlResolution } from './types';
+
+function tauriInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (command: string, payload?: Record<string, unknown>) => Promise<T>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  if (!internals?.invoke) {
+    return Promise.reject(new Error('Tauri runtime is unavailable'));
+  }
+  return internals.invoke(cmd, args);
+}
 
 const PREFS_STORAGE_KEY = 're-zero-desktop-prefs';
 const DEFAULT_MUSIC_DIR = '/storage/emulated/0/Music';
@@ -96,6 +110,29 @@ function loadRuntimeInfo(): Promise<AudioSourceRuntimeUrl> {
             port: window.location.port ? Number(window.location.port) : null,
           };
         }
+      } else if (isTauriDesktop()) {
+        try {
+          const native = await tauriInvoke<{
+            host: string;
+            port: number;
+            baseUrl: string;
+            token: string;
+          }>('get_runtime_info');
+          info = {
+            bridgeUrl: native.baseUrl || `http://127.0.0.1:${native.port}`,
+            bridgeToken: native.token || '',
+            host: native.host || '127.0.0.1',
+            port: typeof native.port === 'number' ? native.port : null,
+          };
+        } catch (err) {
+          console.warn('[SpotiMobai Desktop Rust] Runtime info unavailable:', err);
+          info = {
+            bridgeUrl: window.location.origin,
+            bridgeToken: '',
+            host: '127.0.0.1',
+            port: null,
+          };
+        }
       } else {
         info = {
           bridgeUrl: window.location.origin,
@@ -136,6 +173,13 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
     try {
       const res = await ReZeroNative.fetchImageDataUrl({ url });
       return res?.dataUrl ?? null;
+    } catch {
+      // fall through to fetch
+    }
+  } else if (isTauriDesktop()) {
+    try {
+      const dataUrl = await tauriInvoke<string | null>('fetch_image_data_url', { url });
+      return dataUrl ?? null;
     } catch {
       // fall through to fetch
     }
@@ -244,6 +288,44 @@ async function importBackgroundOnDevice(): Promise<{
     }
   }
 
+  // Native Windows Tauri v2: native file dialog -> Rust live_bg storage & HTTP 206 server
+  if (isTauriDesktop()) {
+    try {
+      const info = await loadRuntimeInfo();
+      const res = await tauriInvoke<{
+        ok?: boolean;
+        canceled?: boolean;
+        error?: string;
+        fileName?: string;
+        mime?: string;
+        mediaType?: 'image' | 'video';
+        sizeBytes?: number;
+        animated?: boolean;
+        url?: string;
+      }>('pick_live_background');
+      if (res.canceled) return { ok: false, canceled: true };
+      if (!res.ok || !res.fileName) {
+        return { ok: false, error: res.error || 'Failed to import live background.' };
+      }
+      const mediaUrl =
+        res.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(res.fileName)}`;
+      return {
+        ok: true,
+        fileName: res.fileName,
+        dataUrl: mediaUrl,
+        mediaType: res.mediaType ?? 'image',
+        mimeType: res.mime,
+        sizeBytes: res.sizeBytes,
+        animated: res.animated,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to pick live background.',
+      };
+    }
+  }
+
   // Browser dev mode: upload binary stream to mobileDevProxy (/api/bg/upload)
   const file = await pickMediaFileFromDevice();
   if (!file) return { ok: false, canceled: true };
@@ -317,6 +399,20 @@ async function readBackgroundMediaUrl(fileName: string): Promise<string | null> 
     }
     if (isNativeCapacitor()) {
       const meta = await ReZeroNative.getLiveBackground();
+      if (meta.active && meta.fileName) {
+        if (!fileName || meta.fileName === fileName) {
+          return (
+            meta.url ||
+            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`
+          );
+        }
+      }
+    } else if (isTauriDesktop()) {
+      const meta = await tauriInvoke<{
+        active?: boolean;
+        fileName?: string;
+        url?: string;
+      }>('get_live_background');
       if (meta.active && meta.fileName) {
         if (!fileName || meta.fileName === fileName) {
           return (
@@ -420,6 +516,29 @@ async function getActiveBackgroundMeta(): Promise<{
       }
       return { active: false };
     }
+    if (isTauriDesktop()) {
+      const meta = await tauriInvoke<{
+        active?: boolean;
+        fileName?: string;
+        url?: string;
+        mime?: string;
+        mediaType?: 'image' | 'video';
+        animated?: boolean;
+      }>('get_live_background');
+      if (meta.active && meta.fileName) {
+        return {
+          active: true,
+          fileName: meta.fileName,
+          dataUrl:
+            meta.url ||
+            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`,
+          mediaType: meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image'),
+          mimeType: meta.mime,
+          animated: meta.animated,
+        };
+      }
+      return { active: false };
+    }
     const res = await fetch(`${info.bridgeUrl}/api/bg/meta`);
     if (res.ok) {
       const data = (await res.json()) as {
@@ -456,6 +575,8 @@ async function clearBackgroundOnDevice(): Promise<boolean> {
   try {
     if (isNativeCapacitor()) {
       await ReZeroNative.clearLiveBackground();
+    } else if (isTauriDesktop()) {
+      await tauriInvoke('clear_live_background');
     } else {
       const info = await loadRuntimeInfo();
       await fetch(`${info.bridgeUrl}/api/bg/live`, { method: 'DELETE' });
@@ -468,19 +589,59 @@ async function clearBackgroundOnDevice(): Promise<boolean> {
 
 function createReZeroShim(): ReZeroElectronApi {
   const noopUnsub = () => () => undefined;
+  const tauri = isTauriDesktop();
+  let miniModeLocal = false;
+  const maxListeners = new Set<(maximized: boolean) => void>();
+
   const shim: ReZeroElectronApi = {
     windowControls: {
-      minimize: async () => undefined,
-      toggleMaximize: async () => false,
+      minimize: async () => {
+        if (tauri) await tauriInvoke('window_minimize').catch(() => undefined);
+      },
+      toggleMaximize: async () => {
+        if (tauri) {
+          const next = await tauriInvoke<boolean>('window_toggle_maximize').catch(() => false);
+          for (const cb of maxListeners) cb(next);
+          return next;
+        }
+        return false;
+      },
       close: async () => {
+        if (tauri) {
+          await tauriInvoke('window_close').catch(() => undefined);
+          return;
+        }
         if (isNativeCapacitor()) {
           await ReZeroNative.moveToBackground().catch(() => undefined);
         }
       },
-      isMaximized: async () => false,
-      onMaximizedChange: noopUnsub,
-      setMiniMode: async (enabled) => enabled,
-      isMiniMode: async () => false,
+      isMaximized: async () => {
+        if (tauri) {
+          return tauriInvoke<boolean>('window_is_maximized').catch(() => false);
+        }
+        return false;
+      },
+      startDragging: async () => {
+        if (tauri) {
+          await tauriInvoke('window_start_dragging').catch(() => undefined);
+        }
+      },
+      onMaximizedChange: (cb) => {
+        maxListeners.add(cb);
+        return () => {
+          maxListeners.delete(cb);
+        };
+      },
+      setMiniMode: async (enabled) => {
+        if (tauri) {
+          miniModeLocal = await tauriInvoke<boolean>('window_set_mini_mode', { enabled }).catch(
+            () => enabled,
+          );
+          return miniModeLocal;
+        }
+        return enabled;
+      },
+      isMiniMode: async () => miniModeLocal,
       onMiniModeChange: noopUnsub,
       onVisibilityChange: noopUnsub,
       onPowerStateChange: noopUnsub,
@@ -535,6 +696,13 @@ function createReZeroShim(): ReZeroElectronApi {
       onAction: noopUnsub,
     },
     pickMusicFolder: async () => {
+      if (tauri) {
+        try {
+          return await tauriInvoke<string | null>('pick_music_folder');
+        } catch {
+          return null;
+        }
+      }
       if (!isNativeCapacitor()) return null;
       try {
         const res = await ReZeroNative.pickMusicFolder();
@@ -544,9 +712,22 @@ function createReZeroShim(): ReZeroElectronApi {
         return null;
       }
     },
-    getDefaultMusicDir: async () => DEFAULT_MUSIC_DIR,
+    getDefaultMusicDir: async () => {
+      if (tauri) {
+        try {
+          const dir = await tauriInvoke<string>('get_default_music_dir');
+          if (dir) return dir;
+        } catch {
+          // fall through
+        }
+      }
+      return DEFAULT_MUSIC_DIR;
+    },
     openExternal: async (url) => {
       try {
+        if (tauri) {
+          return await tauriInvoke<boolean>('open_external', { url });
+        }
         if (isNativeCapacitor()) {
           await ReZeroNative.openExternal({ url });
           return true;
@@ -557,7 +738,16 @@ function createReZeroShim(): ReZeroElectronApi {
         return false;
       }
     },
-    openCacheFolder: async () => false,
+    openCacheFolder: async () => {
+      if (tauri) {
+        try {
+          return await tauriInvoke<boolean>('open_offline_folder');
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    },
     updateTrayState: () => undefined,
     onTrayAction: noopUnsub,
     fetchImageDataUrl: fetchImageAsDataUrl,
@@ -734,6 +924,37 @@ function registerNativeStreamResolver(): void {
   };
 }
 
+function registerTauriStreamResolver(): void {
+  const globals = getMobileGlobals();
+  globals.__reZeroResolveStream = (requestId: string, paramsJson: string) => {
+    let params: AudioStreamProxyParams = {};
+    try {
+      const parsed = JSON.parse(paramsJson || '{}') as unknown;
+      if (parsed && typeof parsed === 'object') params = parsed as AudioStreamProxyParams;
+    } catch {
+      params = {};
+    }
+    void (async () => {
+      try {
+        const stream = await mobileEngine.resolveStreamForProxy(params);
+        await tauriInvoke('resolve_stream_result', {
+          requestId,
+          ok: true,
+          stream: toNativeStreamInfo(stream),
+        });
+      } catch (err) {
+        const { code, message } = describeStreamError(err);
+        await tauriInvoke('resolve_stream_result', {
+          requestId,
+          ok: false,
+          errorCode: code,
+          errorMessage: message,
+        }).catch(() => undefined);
+      }
+    })();
+  };
+}
+
 function registerDevStreamResolver(): void {
   if (typeof EventSource === 'undefined') return;
   // Vite dev middleware endpoints (see vite.config.ts) for browser-based mobile testing.
@@ -878,11 +1099,13 @@ function startNativeMediaSync(): void {
  * Safe to call once during boot before React renders. Heavy async work (engine init,
  * native runtime info) continues in the background.
  */
-export function installMobileRuntime(): void {
+export function installMobileRuntime(opts?: { mobileUi?: boolean }): void {
   if (installed) return;
   installed = true;
 
-  document.documentElement.classList.add('rz-mobile');
+  if (opts?.mobileUi !== false) {
+    document.documentElement.classList.add('rz-mobile');
+  }
   getMobileGlobals().__reZeroMobile = { engine: mobileEngine };
 
   // 1. window.reZero compatibility shim
@@ -905,12 +1128,14 @@ export function installMobileRuntime(): void {
   // 4. Stream resolving callbacks for the loopback proxy
   if (isNativeCapacitor()) {
     registerNativeStreamResolver();
+  } else if (isTauriDesktop()) {
+    registerTauriStreamResolver();
   } else {
     registerDevStreamResolver();
   }
 
   // 5. Kick off runtime info + audio engine initialization (non-blocking)
-  if (!isNativeCapacitor()) {
+  if (!isNativeCapacitor() && !isTauriDesktop()) {
     // Browser dev mode: the Vite dev server doubles as the loopback proxy.
     setMobileFetchProxyBase(window.location.origin);
   }

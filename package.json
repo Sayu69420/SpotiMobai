@@ -27,6 +27,7 @@
     "test:mobile": "node scripts/mobile-smoke.mjs",
     "icons:android": "node scripts/mobile-icons.mjs",
     "build:rust:android": "node scripts/build-rust-android.mjs",
+    "build:pc:rust": "node scripts/build-rust-desktop.mjs",
     "build:android": "npm --workspace=@kaijin-re-zero/droid run build:apk",
     "cpu-bench": "node scripts/cpu-bench.mjs"
   },

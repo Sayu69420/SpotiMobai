@@ -75,6 +75,18 @@ export function detectMobileMode(): boolean {
   return false;
 }
 
+/** True when running inside the Pure Rust + Tauri v2 desktop shell. */
+export function isTauriDesktop(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  return Boolean(w.__TAURI_INTERNALS__);
+}
+
+/** True when running on an embedded Rust core (Android Capacitor or Windows Tauri v2). */
+export function isEmbeddedRustRuntime(): boolean {
+  return isNativeCapacitor() || isTauriDesktop();
+}
+
 /** True when the renderer is currently running in mobile mode (set by installMobileRuntime). */
 export function isMobileRuntime(): boolean {
   if (typeof document === 'undefined') return false;

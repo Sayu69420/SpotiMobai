@@ -2,6 +2,21 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.0.8] - 2026-12-28
+
+### Pure Rust Core on Windows PC & Android
+- **Pure Rust + Tauri v2 Windows Desktop App:** Replaced the ~150 MB Electron runtime with a native Rust + WebView2 Windows app (`apps/desktop-tauri/`) powered by the shared `spotimobai-core` Rust crate (Tokio, Axum, rustls) — zero Electron, zero Node.js, tiny standalone portable `.exe` and NSIS installer.
+- **Rust Native Core on Android:** Replaced Java `StreamProxyServer` and `HlsAssembler` with `libspotimobai_core.so` (JNI/NDK across `arm64-v8a`, `armeabi-v7a`, `x86_64`).
+- **Live Backgrounds (Windows PC + Android):** Added **LIVE BG** support for looping MP4, WebM, animated GIF, animated WebP, and static images stored natively in Rust with HTTP 206 Range streaming, blur/dim/zoom/speed/auto-pause controls, and WCAG AA Auto Color Sync.
+- **Offline Song Downloads (Windows PC + Android):** Added Download buttons across track rows, Now Playing, Home cards, and context menus, backed by Rust's adaptive 1 MiB chunked HTTP 206 Range downloader, persistent `offline-songs/` storage, an always-visible **Offline Downloads** tab in Library, and 100% zero-network offline playback.
+
+### Release Downloads
+- Windows Installer: `Spotibai-Setup-2.0.8-x64.exe`
+- Windows Portable: `Spotibai-Portable-2.0.8.exe`
+- Android APK: `SpotiMobai-2.0.8-android.apk`
+
+---
+
 ## [2.0.7-android / PC] - 2026-12-16
 
 ### CPU Optimization (idle)

@@ -82,6 +82,7 @@ export interface KaijinConfig {
 
   musicDir: string;
   cacheDir: string;
+  backgroundsDir: string;
   dbPath: string;
   defaultVolume: number;
 }
@@ -156,6 +157,8 @@ export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig 
     overrides.cacheDir ??
     parsed.SPOTIBAI_CACHE_DIR ??
     (overrides.userDataDir ? path.join(userDataDir, 'media-cache') : './data/media-cache');
+  const backgroundsDirRaw =
+    overrides.backgroundsDir ?? path.join(userDataDir, 'backgrounds');
 
   const electronResources =
     typeof (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath === 'string' &&
@@ -190,6 +193,7 @@ export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig 
 
     musicDir: resolvePathFromRoot(musicDirRaw, REPO_ROOT),
     cacheDir: resolvePathFromRoot(cacheDirRaw, REPO_ROOT),
+    backgroundsDir: resolvePathFromRoot(backgroundsDirRaw, REPO_ROOT),
     dbPath: resolvedDbPath,
     defaultVolume: overrides.defaultVolume ?? parsed.DEFAULT_VOLUME,
   };

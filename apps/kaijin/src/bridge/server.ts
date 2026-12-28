@@ -22,6 +22,7 @@ import { isAppError } from '../utils/errors.js';
 import { createLogger } from '../utils/logger.js';
 import { createAuthPreHandler, isAllowedLocalOrigin } from './auth.js';
 import { registerAudioStreamRoutes } from './routes/audioStream.js';
+import { registerBackgroundRoutes } from './routes/backgrounds.js';
 import { registerCacheRoutes } from './routes/cache.js';
 import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
 import { registerDiscoveryRoutes } from './routes/discovery.js';
@@ -161,10 +162,14 @@ export class KaijinBridgeServer {
       audioSourceService: deps.audioSourceService,
       controller: deps.controller,
     });
+    registerBackgroundRoutes(this.app, {
+      backgroundsDir: deps.config.backgroundsDir,
+    });
     if (deps.mediaCacheService) {
       registerCacheRoutes(this.app, {
         mediaCacheService: deps.mediaCacheService,
         localMusicService: deps.localMusicService,
+        audioSourceService: deps.audioSourceService,
         cacheRepo: deps.cacheRepo,
       });
     }

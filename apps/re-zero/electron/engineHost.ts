@@ -423,6 +423,7 @@ export class EngineHost {
       runtime = createKaijinRuntime({
         dbPath: this.appPaths.dbPath,
         cacheDir: this.appPaths.mediaCacheDir,
+        backgroundsDir: this.appPaths.backgroundsDir,
         userDataDir: this.appPaths.dataDir,
         resourcesDir,
         bridgeHost: '127.0.0.1',

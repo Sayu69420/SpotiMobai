@@ -431,7 +431,9 @@ export function registerAudioStreamRoutes(
           contentLength: hotHit.buffer.byteLength,
         };
       }
-      const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
+      const diskHit =
+        deps.mediaCacheService.getAudioEntry(diskCacheKey) ??
+        deps.mediaCacheService.findAudioEntryByTrack(identifier, uri);
       if (diskHit) {
         return {
           codec: diskHit.meta.codec,
@@ -606,7 +608,9 @@ export function registerAudioStreamRoutes(
       }
 
       // 1b. Local SSD disk cache hit
-      const diskHit = deps.mediaCacheService.getAudioEntry(diskCacheKey);
+      const diskHit =
+        deps.mediaCacheService.getAudioEntry(diskCacheKey) ??
+        deps.mediaCacheService.findAudioEntryByTrack(identifier, uri);
       if (diskHit) {
         try {
           const stat = fs.statSync(diskHit.filePath);

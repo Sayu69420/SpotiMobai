@@ -59,7 +59,7 @@ import {
   type SettingsSectionId,
 } from '@/lib/settingsSearch';
 import { socketClient } from '@/lib/socketClient';
-import { isMobileRuntime } from '@/mobile/mode';
+import { isEmbeddedRustRuntime, isMobileRuntime } from '@/mobile/mode';
 import type { NativeRustEngineInfo } from '@/mobile/nativePlugin';
 import type { LiveBgLibraryItem } from '@/types/electron';
 import {
@@ -1265,12 +1265,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                 SpotiMobai
               </p>
               <p className="truncate text-[10.5px] text-[#6E6E73] dark:text-[#98989F]">
-                Kaijin • {statusPill.text}
+                {isEmbeddedRustRuntime() ? 'Rust Core' : 'Kaijin'} • {statusPill.text}
               </p>
             </div>
           </div>
           <span className="text-[10.5px] font-semibold tabular-nums text-[#6E6E73] dark:text-[#8E8E96]">
-            v2.0.1
+            v2.0.8
           </span>
         </div>
       </aside>
