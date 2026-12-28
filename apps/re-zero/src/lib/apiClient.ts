@@ -2,6 +2,7 @@ import {
   ArtistProfileSchema,
   AudioEngineStatusSchema,
   BridgeSettingsSchema,
+  CachedTrackEntrySchema,
   CachedTracksResponseSchema,
   ClearHistoryResponseSchema,
   DEFAULT_BRIDGE_URL,
@@ -39,6 +40,7 @@ import {
   type ArtistProfile,
   type AudioEngineStatus,
   type BridgeSettings,
+  type CachedTrackEntry,
   type CachedTracksResponse,
   type ClearHistoryResponse,
   type ClientDiagnosticEvent,
@@ -929,6 +931,28 @@ export class KaijinApiClient {
   getCachedTracks(): Promise<CachedTracksResponse> {
     return this.request<CachedTracksResponse>('/api/cache/tracks', {
       schema: CachedTracksResponseSchema,
+    });
+  }
+
+  downloadTrackOffline(track: Track): Promise<CachedTrackEntry> {
+    return this.request<CachedTrackEntry>('/api/offline/download', {
+      method: 'POST',
+      body: { track },
+      schema: CachedTrackEntrySchema,
+    });
+  }
+
+  deleteOfflineTrack(cacheKey: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(`/api/offline/tracks/${encodeURIComponent(cacheKey)}`, {
+      method: 'DELETE',
+      schema: DeleteResponseSchema,
+    });
+  }
+
+  clearOfflineTracks(): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>('/api/offline/tracks', {
+      method: 'DELETE',
+      schema: DeleteResponseSchema,
     });
   }
 

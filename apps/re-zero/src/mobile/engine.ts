@@ -47,6 +47,7 @@ import {
   type AudioFilterPreset,
   type AudioFiltersState,
   type BridgeSettings,
+  type CachedTrackEntry,
   type CachedTracksResponse,
   type ClearHistoryResponse,
   type ClientDiagnosticEvent,
@@ -137,6 +138,7 @@ import {
   patchProfileSettings,
 } from './repos';
 import { isNativeCapacitor } from './mode';
+import { getMobileFetchProxyBase } from './net';
 import { ReZeroNative, type NativeLocalAudioFile } from './nativePlugin';
 import { storeGetJson, storeRemove, storeSetJson } from './storage';
 import type { PreferAudioFormat, ResolvedAudioStream } from './types';
@@ -1083,6 +1085,11 @@ export class MobileEngine {
     if (!params.uri && !params.identifier) {
       throw badRequest('Provide a valid localPath, uri, or track identifier.', 'INVALID_STREAM_TARGET');
     }
+    // Check persistent offline storage first so Airplane Mode playback never hits the network.
+    const offlineMeta = await this.getOfflineAudioMeta(params);
+    if (offlineMeta) {
+      return offlineMeta;
+    }
     try {
       const { resolved } = await this.resolveAudioForTarget(params);
       return inferMetaFromResolvedStream(resolved);
@@ -1093,23 +1100,217 @@ export class MobileEngine {
     }
   }
 
-  private getCacheStats(): MediaCacheStats {
+  private getOfflineProxyBase(): string {
+    const base = getMobileFetchProxyBase();
+    if (base) return base;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin;
+    }
+    return '';
+  }
+
+  private mapOfflineRecordToCachedTrack(raw: Record<string, unknown>): CachedTrackEntry | null {
+    const trackObj = (raw.track && typeof raw.track === 'object'
+      ? (raw.track as Record<string, unknown>)
+      : raw) as Record<string, unknown>;
+    const identifier = typeof trackObj.identifier === 'string' ? trackObj.identifier : '';
+    const cacheKey = typeof raw.cacheKey === 'string' ? raw.cacheKey : identifier;
+    if (!identifier || !cacheKey) return null;
+
+    const rawSource = typeof trackObj.source === 'string' ? trackObj.source : 'youtube';
+    const source: SearchSource = VALID_SOURCES.has(rawSource as SearchSource)
+      ? (rawSource as SearchSource)
+      : 'youtube';
+    const cachedAtMs = typeof raw.cachedAtMs === 'number' && Number.isFinite(raw.cachedAtMs)
+      ? raw.cachedAtMs
+      : Date.now();
+    const lastAccessedAtMs =
+      typeof raw.lastAccessedAtMs === 'number' && Number.isFinite(raw.lastAccessedAtMs)
+        ? raw.lastAccessedAtMs
+        : cachedAtMs;
+    const offlineArtworkUrl =
+      typeof raw.offlineArtworkUrl === 'string' && raw.offlineArtworkUrl.trim().length > 0
+        ? raw.offlineArtworkUrl
+        : null;
+    const fallbackArtwork =
+      typeof trackObj.artworkUrl === 'string' && trackObj.artworkUrl.trim().length > 0
+        ? trackObj.artworkUrl
+        : null;
+
+    return {
+      encoded: typeof trackObj.encoded === 'string' ? trackObj.encoded : '',
+      identifier,
+      title: typeof trackObj.title === 'string' ? trackObj.title : 'Unknown Track',
+      author: typeof trackObj.author === 'string' ? trackObj.author : 'Unknown Artist',
+      durationMs:
+        typeof trackObj.durationMs === 'number' && Number.isFinite(trackObj.durationMs)
+          ? Math.max(0, Math.round(trackObj.durationMs))
+          : 0,
+      isStream: false,
+      isSeekable: true,
+      uri: typeof trackObj.uri === 'string' ? trackObj.uri : null,
+      artworkUrl: offlineArtworkUrl ?? fallbackArtwork,
+      source,
+      isrc: typeof trackObj.isrc === 'string' ? trackObj.isrc : null,
+      requester: null,
+      cacheKey,
+      sizeBytes:
+        typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes)
+          ? Math.max(0, Math.round(raw.sizeBytes))
+          : 0,
+      cachedAt: new Date(cachedAtMs).toISOString(),
+      lastAccessedAt: new Date(lastAccessedAtMs).toISOString(),
+      codec: typeof raw.codec === 'string' ? raw.codec : null,
+    };
+  }
+
+  private async getOfflineAudioMeta(params: AudioStreamProxyParams): Promise<AudioMeta | null> {
+    const base = this.getOfflineProxyBase();
+    if (!base) return null;
+    try {
+      const qs = new URLSearchParams();
+      if (params.identifier) qs.set('identifier', params.identifier);
+      if (params.uri) qs.set('uri', params.uri);
+      const res = await fetch(`${base}/api/offline/meta?${qs.toString()}`);
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        found?: boolean;
+        codec?: string | null;
+        bitrateKbps?: number | null;
+        sampleRate?: number | null;
+        itag?: number | null;
+        loudnessDb?: number | null;
+        contentLength?: number | null;
+      };
+      if (!data?.found) return null;
+      return {
+        codec: data.codec ?? null,
+        bitrateKbps: typeof data.bitrateKbps === 'number' ? data.bitrateKbps : null,
+        sampleRate: typeof data.sampleRate === 'number' ? data.sampleRate : null,
+        itag: typeof data.itag === 'number' ? data.itag : null,
+        loudnessDb: typeof data.loudnessDb === 'number' ? data.loudnessDb : null,
+        contentLength: typeof data.contentLength === 'number' ? data.contentLength : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async listOfflineTracks(): Promise<{ tracks: CachedTrackEntry[]; totalBytes: number }> {
+    const base = this.getOfflineProxyBase();
+    if (!base) return { tracks: [], totalBytes: 0 };
+    try {
+      const res = await fetch(`${base}/api/offline/tracks`, { cache: 'no-store' });
+      if (!res.ok) return { tracks: [], totalBytes: 0 };
+      const data = (await res.json()) as { tracks?: unknown[]; totalBytes?: number };
+      const tracks: CachedTrackEntry[] = [];
+      if (Array.isArray(data.tracks)) {
+        for (const item of data.tracks) {
+          if (item && typeof item === 'object') {
+            const mapped = this.mapOfflineRecordToCachedTrack(item as Record<string, unknown>);
+            if (mapped) tracks.push(mapped);
+          }
+        }
+      }
+      const totalBytes =
+        typeof data.totalBytes === 'number' && Number.isFinite(data.totalBytes)
+          ? data.totalBytes
+          : tracks.reduce((sum, t) => sum + t.sizeBytes, 0);
+      return { tracks, totalBytes };
+    } catch {
+      return { tracks: [], totalBytes: 0 };
+    }
+  }
+
+  private async downloadTrackOffline(track: Track): Promise<CachedTrackEntry> {
+    if (!track || (!track.identifier && !track.uri)) {
+      throw badRequest('Provide a valid track to download.', 'INVALID_OFFLINE_TRACK');
+    }
+    if (track.source === 'local' || track.localPath) {
+      throw badRequest('Local files are already stored on this device.', 'OFFLINE_LOCAL_TRACK');
+    }
+    if (track.isStream) {
+      throw badRequest('Live streams cannot be downloaded for offline playback.', 'OFFLINE_STREAM_UNSUPPORTED');
+    }
+    const base = this.getOfflineProxyBase();
+    if (!base) {
+      throw new EngineError(503, 'OFFLINE_PROXY_UNAVAILABLE', 'Offline storage engine is not ready.');
+    }
+    const params: Record<string, string> = { prefer: 'opus' };
+    if (track.identifier) params.identifier = track.identifier;
+    if (track.uri) params.uri = track.uri;
+    if (track.title) params.title = track.title.slice(0, 140);
+    if (track.author) params.author = track.author.slice(0, 100);
+    if (track.durationMs > 0) params.durationMs = String(Math.round(track.durationMs));
+    if (track.source) params.source = track.source;
+    if (track.isrc) params.isrc = track.isrc;
+
+    const res = await fetch(`${base}/api/offline/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track, params }),
+    });
+    const raw = (await res.json().catch(() => null)) as
+      | (Record<string, unknown> & { error?: { code?: string; message?: string } })
+      | null;
+    if (!res.ok || !raw || raw.error) {
+      throw new EngineError(
+        res.status || 502,
+        raw?.error?.code || 'OFFLINE_DOWNLOAD_FAILED',
+        raw?.error?.message || `Download failed (HTTP ${res.status})`,
+      );
+    }
+    const mapped = this.mapOfflineRecordToCachedTrack(raw);
+    if (!mapped) {
+      throw new EngineError(500, 'OFFLINE_DOWNLOAD_FAILED', 'Invalid offline track metadata returned.');
+    }
+    return mapped;
+  }
+
+  private async deleteOfflineTrack(key: string): Promise<DeleteResponse> {
+    const base = this.getOfflineProxyBase();
+    if (!base) {
+      throw new EngineError(503, 'OFFLINE_PROXY_UNAVAILABLE', 'Offline storage engine is not ready.');
+    }
+    const res = await fetch(`${base}/api/offline/tracks/${encodeURIComponent(key)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      throw new EngineError(res.status, 'OFFLINE_DELETE_FAILED', 'Could not delete offline track.');
+    }
+    return { deleted: true };
+  }
+
+  private async clearOfflineTracks(): Promise<DeleteResponse> {
+    const base = this.getOfflineProxyBase();
+    if (!base) {
+      throw new EngineError(503, 'OFFLINE_PROXY_UNAVAILABLE', 'Offline storage engine is not ready.');
+    }
+    const res = await fetch(`${base}/api/offline/tracks`, { method: 'DELETE' });
+    if (!res.ok) {
+      throw new EngineError(res.status, 'OFFLINE_CLEAR_FAILED', 'Could not clear offline downloads.');
+    }
+    return { deleted: true };
+  }
+
+  private async getCacheStats(): Promise<MediaCacheStats> {
     const maxCacheSizeGb = getAppSettings().maxCacheSizeGb;
     const maxCacheSizeBytes =
       maxCacheSizeGb === null ? null : Math.round(maxCacheSizeGb * 1024 * 1024 * 1024);
+    const { tracks, totalBytes } = await this.listOfflineTracks();
     return {
-      cacheDir: 'internal://SpotiMobai-media-cache',
-      totalUsedBytes: 0,
-      yourMusicBytes: 0,
-      cacheBytes: 0,
-      audioCacheBytes: 0,
+      cacheDir: 'internal://offline-songs',
+      totalUsedBytes: totalBytes,
+      yourMusicBytes: totalBytes,
+      cacheBytes: totalBytes,
+      audioCacheBytes: totalBytes,
       artworkCacheBytes: 0,
       lyricsCacheBytes: 0,
       freeDiskBytes: 0,
       totalDiskBytes: 0,
       maxCacheSizeGb,
       maxCacheSizeBytes,
-      cachedTrackCount: 0,
+      cachedTrackCount: tracks.length,
       localTrackCount: 0,
     };
   }
@@ -1723,13 +1924,29 @@ export class MobileEngine {
       return res;
     }
 
-    // --- Media cache ---
+    // --- Media cache & offline downloads ---
     if (method === 'GET' && pathname === '/api/cache/stats') {
       return this.getCacheStats();
     }
     if (method === 'GET' && pathname === '/api/cache/tracks') {
-      const res: CachedTracksResponse = { tracks: [] };
+      const { tracks } = await this.listOfflineTracks();
+      const res: CachedTracksResponse = { tracks };
       return res;
+    }
+    if (method === 'POST' && pathname === '/api/offline/download') {
+      const b = (body ?? {}) as { track?: Track };
+      if (!b.track) {
+        throw badRequest('Track payload is required for offline download.', 'INVALID_OFFLINE_TRACK');
+      }
+      return this.downloadTrackOffline(b.track);
+    }
+    const offlineDeleteMatch = /^\/api\/offline\/tracks\/([^/]+)$/.exec(pathname);
+    if (method === 'DELETE' && offlineDeleteMatch) {
+      const key = safeDecode(offlineDeleteMatch[1] ?? '');
+      return this.deleteOfflineTrack(key);
+    }
+    if (method === 'DELETE' && pathname === '/api/offline/tracks') {
+      return this.clearOfflineTracks();
     }
     if (method === 'PATCH' && pathname === '/api/cache/config') {
       const b: PatchCacheConfigRequest = parseOrThrow(PatchCacheConfigRequestSchema, body);

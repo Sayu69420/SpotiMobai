@@ -52,7 +52,7 @@ import { ThemePreviewCard } from '@/components/ThemePreviewCard';
 import { apiClient } from '@/lib/apiClient';
 import { formatFileSize } from '@/lib/format';
 import { localAudioEngine, type LocalAudioDiagnostics } from '@/lib/localAudioEngine';
-import { extractPaletteFromDataUrl } from '@/lib/paletteExtractor';
+import { extractPaletteFromMediaUrl } from '@/lib/paletteExtractor';
 import {
   ALL_SETTINGS_ITEMS,
   filterSettingsNav,
@@ -60,6 +60,8 @@ import {
 } from '@/lib/settingsSearch';
 import { socketClient } from '@/lib/socketClient';
 import { isMobileRuntime } from '@/mobile/mode';
+import type { NativeRustEngineInfo } from '@/mobile/nativePlugin';
+import type { LiveBgLibraryItem } from '@/types/electron';
 import {
   DEFAULT_CUSTOM_BACKGROUND,
   DEFAULT_PREFS,
@@ -67,7 +69,7 @@ import {
 } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
-import { isDarkTheme, useUiStore } from '@/store/useUiStore';
+import { isDarkTheme, isGlassTheme, useUiStore } from '@/store/useUiStore';
 
 const THEME_PRESETS: Array<{ id: ThemeMode; title: string; subtitle: string }> = [
   { id: 'light', title: 'Light', subtitle: 'Crisp alabaster & soft gray' },
@@ -523,6 +525,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
       setDefaultVolume(bridgeSettings.defaultVolume);
     }
   }, [bridgeSettings]);
+
+  const [rustMetrics, setRustMetrics] = useState<NativeRustEngineInfo | null>(null);
+  const [bgLibrary, setBgLibrary] = useState<LiveBgLibraryItem[]>([]);
+
+  useEffect(() => {
+    if (activeSection !== 'appearance') return;
+    let active = true;
+    void window.reZero?.backgrounds
+      ?.listLibrary?.()
+      .then((items) => {
+        if (active && Array.isArray(items)) setBgLibrary(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeSection]);
+
+  useEffect(() => {
+    if (!mobile || (activeSection !== 'diagnostics' && activeSection !== 'about')) return;
+    let active = true;
+    void (async () => {
+      try {
+        const rt = await window.reZero?.audioSource?.getRuntimeUrl?.();
+        const base = rt?.bridgeUrl || window.location.origin;
+        const res = await fetch(`${base}/api/rust/health`);
+        if (res.ok && active) {
+          const data = (await res.json()) as NativeRustEngineInfo;
+          setRustMetrics(data);
+        }
+      } catch {
+        // ignore when offline or unsupported
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [mobile, activeSection]);
 
   // Fetch Sources & Spotify status when opening Sources section
   useEffect(() => {
@@ -1033,7 +1073,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handleUploadCustomBackground = async () => {
     if (!window.reZero?.backgrounds?.pickAndImport) {
-      pushToast('error', 'Custom background upload requires the desktop app.');
+      pushToast('error', 'Custom background upload is not available in this environment.');
       return;
     }
     setBgUploading(true);
@@ -1041,12 +1081,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
       const res = await window.reZero.backgrounds.pickAndImport();
       if (res.canceled) return;
       if (!res.ok || !res.fileName || !res.dataUrl) {
-        pushToast('error', res.error || 'Failed to import background image.');
+        pushToast('error', res.error || 'Failed to import background media.');
         return;
       }
 
-      const palette = await extractPaletteFromDataUrl(
+      const mediaType: 'image' | 'video' =
+        res.mediaType ??
+        (/\.(mp4|m4v|webm)$/i.test(res.fileName) ? 'video' : 'image');
+
+      const palette = await extractPaletteFromMediaUrl(
         res.dataUrl,
+        mediaType,
         isDarkTheme(preferences.theme),
       );
       setCustomBackgroundDataUrl(res.dataUrl);
@@ -1055,17 +1100,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
           ...preferences.customBackground,
           enabled: true,
           imageFileName: res.fileName,
+          mediaType,
+          mimeType: res.mimeType ?? null,
+          liveEnabled: true,
           accentOverride: null,
           surfaceOverride: null,
           textOverride: null,
           extractedPalette: palette,
         },
       });
-      pushToast('success', 'Custom background applied with WCAG AA color sync');
+      pushToast(
+        'success',
+        mediaType === 'video' || res.animated
+          ? 'Live background applied with WCAG AA color sync'
+          : 'Custom background applied with WCAG AA color sync',
+      );
     } catch (err) {
       pushToast(
         'error',
-        err instanceof Error ? err.message : 'Could not analyze background image.',
+        err instanceof Error ? err.message : 'Could not analyze background media.',
+      );
+    } finally {
+      setBgUploading(false);
+    }
+  };
+
+  const handleSelectLibraryBackground = async (item: LiveBgLibraryItem) => {
+    setBgUploading(true);
+    try {
+      setCustomBackgroundDataUrl(item.dataUrl);
+      const palette = await extractPaletteFromMediaUrl(
+        item.dataUrl,
+        item.mediaType,
+        isDarkTheme(preferences.theme),
+      ).catch(() => null);
+      const nextTheme = isGlassTheme(preferences.theme)
+        ? preferences.theme
+        : isDarkTheme(preferences.theme)
+          ? 'glass-dark'
+          : 'glass-light';
+      await updatePreferences({
+        theme: nextTheme,
+        customBackground: {
+          ...preferences.customBackground,
+          enabled: true,
+          imageFileName: item.fileName,
+          mediaType: item.mediaType,
+          mimeType: item.mimeType,
+          liveEnabled: true,
+          accentOverride: null,
+          surfaceOverride: null,
+          textOverride: null,
+          extractedPalette: palette,
+        },
+      });
+      pushToast('success', `Switched Live BG to ${item.label}`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Could not apply saved live background.',
       );
     } finally {
       setBgUploading(false);
@@ -1767,204 +1860,396 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                 </div>
 
-                {/* Custom Background Image & Auto Color Sync */}
+                {/* Live & Custom Background & Auto Color Sync */}
                 <div className={`${cardCls} flex flex-col gap-4`}>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                        Custom Background & Auto Color Sync
-                      </p>
-                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                        Upload an image (PNG, JPEG, WebP, GIF up to 15 MB). SpotiMobai extracts a matching WCAG AA palette automatically.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={bgUploading}
-                        onClick={() => void handleUploadCustomBackground()}
-                        className="rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-black/85 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111] dark:hover:bg-white"
-                      >
-                        {bgUploading ? 'Importing…' : customBackgroundDataUrl ? 'Change Image' : 'Upload Image'}
-                      </button>
-                      {preferences.customBackground?.imageFileName && (
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveCustomBackground()}
-                          className="rounded-xl bg-rose-500/12 px-3 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                  {(() => {
+                    const bg = preferences.customBackground;
+                    const isVideoBg =
+                      bg?.mediaType === 'video' ||
+                      Boolean(bg?.mimeType?.startsWith('video/')) ||
+                      Boolean(bg?.imageFileName && /\.(mp4|m4v|webm)$/i.test(bg.imageFileName));
+                    const isAnimatedImgBg =
+                      !isVideoBg &&
+                      (bg?.mimeType === 'image/gif' ||
+                        bg?.mimeType === 'image/webp' ||
+                        Boolean(bg?.imageFileName && /\.(gif|webp)$/i.test(bg.imageFileName)));
+                    const isLiveCapable = isVideoBg || isAnimatedImgBg;
+                    const liveOn = bg?.liveEnabled ?? true;
+                    const speedPct = Math.round((bg?.playbackSpeed ?? 1.0) * 100);
+                    const badgeLabel = isVideoBg
+                      ? liveOn
+                        ? 'LIVE BG · VIDEO'
+                        : 'PAUSED · VIDEO'
+                      : isAnimatedImgBg
+                        ? liveOn
+                          ? 'LIVE BG · ANIMATED'
+                          : 'FROZEN · ANIMATED'
+                        : 'STATIC IMAGE';
 
-                  {preferences.customBackground?.imageFileName && (
-                    <>
-                      {customBackgroundDataUrl && (
-                        <div className="relative h-28 w-full overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/[0.1]">
-                          <div
-                            className="absolute inset-0 bg-cover bg-no-repeat"
-                            style={{
-                              backgroundImage: `url("${customBackgroundDataUrl}")`,
-                              backgroundPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
-                              transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
-                              filter:
-                                preferences.customBackground.blurPx > 0
-                                  ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
-                                  : undefined,
-                            }}
-                          />
-                          <div
-                            className="absolute inset-0 bg-black"
-                            style={{ opacity: preferences.customBackground.dimPercent / 100 }}
-                          />
-                          {preferences.customBackground.extractedPalette && (
-                            <div className="rz-glass-blur absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full border border-white/40"
-                                style={{
-                                  backgroundColor:
-                                    preferences.customBackground.accentOverride ||
-                                    preferences.customBackground.extractedPalette.accent,
-                                }}
-                              />
-                              <span>
-                                WCAG AA {preferences.customBackground.extractedPalette.contrastRatio.toFixed(1)}:1
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                                Live &amp; Custom Background
+                              </p>
+                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-emerald-600 dark:text-emerald-400">
+                                LIVE BG
                               </span>
                             </div>
-                          )}
-                        </div>
-                      )}
-
-                      <ToggleSwitch
-                        checked={preferences.customBackground.enabled}
-                        onChange={(v) => patchCustomBg({ enabled: v })}
-                        label="Show Custom Background"
-                        description="Display your uploaded background behind panels."
-                      />
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                        <SliderControl
-                          label="Horizontal Position"
-                          valueLabel={`${preferences.customBackground.positionX}%`}
-                          value={preferences.customBackground.positionX}
-                          min={0}
-                          max={100}
-                          disabled={!preferences.customBackground.enabled}
-                          onChange={(v) => patchCustomBg({ positionX: v })}
-                        />
-                        <SliderControl
-                          label="Vertical Position"
-                          valueLabel={`${preferences.customBackground.positionY}%`}
-                          value={preferences.customBackground.positionY}
-                          min={0}
-                          max={100}
-                          disabled={!preferences.customBackground.enabled}
-                          onChange={(v) => patchCustomBg({ positionY: v })}
-                        />
-                        <SliderControl
-                          label="Zoom"
-                          valueLabel={`${preferences.customBackground.zoom}%`}
-                          value={preferences.customBackground.zoom}
-                          min={100}
-                          max={200}
-                          disabled={!preferences.customBackground.enabled}
-                          onChange={(v) => patchCustomBg({ zoom: v })}
-                        />
-                        <SliderControl
-                          label="Background Blur"
-                          valueLabel={`${preferences.customBackground.blurPx}px`}
-                          value={preferences.customBackground.blurPx}
-                          min={0}
-                          max={32}
-                          disabled={!preferences.customBackground.enabled || preferences.performanceMode}
-                          onChange={(v) => patchCustomBg({ blurPx: v })}
-                        />
-                      </div>
-
-                      <SliderControl
-                        label="Readability Dim Scrim"
-                        valueLabel={`${preferences.customBackground.dimPercent}%`}
-                        value={preferences.customBackground.dimPercent}
-                        min={0}
-                        max={85}
-                        disabled={!preferences.customBackground.enabled}
-                        onChange={(v) => patchCustomBg({ dimPercent: v })}
-                      />
-
-                      <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
-
-                      <ToggleSwitch
-                        checked={preferences.customBackground.autoColorSync}
-                        onChange={(v) => patchCustomBg({ autoColorSync: v })}
-                        label="Auto Color Sync"
-                        description="Automatically sync accent and contrast-safe text colors from the uploaded image."
-                      />
-
-                      {preferences.customBackground.autoColorSync &&
-                        preferences.customBackground.extractedPalette && (
-                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.025] px-3.5 py-2.5 dark:bg-white/[0.03]">
-                            <div className="flex flex-wrap items-center gap-4">
-                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                <span>Accent</span>
-                                <input
-                                  type="color"
-                                  value={
-                                    preferences.customBackground.accentOverride ||
-                                    preferences.customBackground.extractedPalette.accent
-                                  }
-                                  onChange={(e) => patchCustomBg({ accentOverride: e.target.value })}
-                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                />
-                              </label>
-                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                <span>Surface</span>
-                                <input
-                                  type="color"
-                                  value={
-                                    preferences.customBackground.surfaceOverride ||
-                                    preferences.customBackground.extractedPalette.surfaceTint
-                                  }
-                                  onChange={(e) => patchCustomBg({ surfaceOverride: e.target.value })}
-                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                />
-                              </label>
-                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                <span>Text</span>
-                                <input
-                                  type="color"
-                                  value={
-                                    preferences.customBackground.textOverride ||
-                                    preferences.customBackground.extractedPalette.textPrimary
-                                  }
-                                  onChange={(e) => patchCustomBg({ textOverride: e.target.value })}
-                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                />
-                              </label>
-                            </div>
-                            {(preferences.customBackground.accentOverride ||
-                              preferences.customBackground.surfaceOverride ||
-                              preferences.customBackground.textOverride) && (
+                            <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                              Upload a live video (MP4, WebM up to 100 MB) or animated/static image (GIF, WebP, PNG, JPEG up to 25 MB). Streamed natively by Rust with WCAG AA auto color sync.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={bgUploading}
+                              onClick={() => void handleUploadCustomBackground()}
+                              className="rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-black/85 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111] dark:hover:bg-white"
+                            >
+                              {bgUploading
+                                ? 'Importing…'
+                                : customBackgroundDataUrl
+                                  ? 'Change Live BG'
+                                  : 'Upload Live BG'}
+                            </button>
+                            {bg?.imageFileName && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  patchCustomBg({
-                                    accentOverride: null,
-                                    surfaceOverride: null,
-                                    textOverride: null,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
+                                onClick={() => void handleRemoveCustomBackground()}
+                                className="rounded-xl bg-rose-500/12 px-3 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
                               >
-                                <RotateCcw size={11} />
-                                Reset Auto
+                                Remove
                               </button>
                             )}
                           </div>
+                        </div>
+
+                        {bgLibrary.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                            <p className="text-[11.5px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
+                              Saved Live BGs (Tap to Switch)
+                            </p>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              {bgLibrary.map((item) => {
+                                const isActive =
+                                  bg?.enabled && bg?.imageFileName === item.fileName;
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    disabled={bgUploading}
+                                    onClick={() => void handleSelectLibraryBackground(item)}
+                                    className={`group relative overflow-hidden rounded-xl border text-left transition ${
+                                      isActive
+                                        ? 'border-[#111111] ring-2 ring-[#111111]/20 dark:border-[#F5F5F7] dark:ring-white/25'
+                                        : 'border-black/[0.08] hover:border-black/25 dark:border-white/[0.1] dark:hover:border-white/25'
+                                    }`}
+                                  >
+                                    <div className="relative h-28 w-full overflow-hidden bg-black/20">
+                                      {item.mediaType === 'video' ? (
+                                        <video
+                                          src={item.dataUrl}
+                                          autoPlay
+                                          loop
+                                          muted
+                                          playsInline
+                                          crossOrigin="anonymous"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <img
+                                          src={item.dataUrl}
+                                          alt={item.label}
+                                          crossOrigin="anonymous"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      )}
+                                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                                      <div className="absolute right-2 bottom-2 left-2 flex items-end justify-between gap-1">
+                                        <div className="min-w-0">
+                                          <p className="truncate text-[12px] font-bold text-white">
+                                            {item.label}
+                                          </p>
+                                          {item.subtitle && (
+                                            <p className="truncate text-[10px] text-white/75">
+                                              {item.subtitle}
+                                            </p>
+                                          )}
+                                        </div>
+                                        {isActive && (
+                                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
+                                            <Check size={11} strokeWidth={2.8} />
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
                         )}
-                    </>
-                  )}
+
+                        {bg?.imageFileName && (
+                          <>
+                            {!isGlassTheme(preferences.theme) && bg.enabled && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-200">
+                                <span>
+                                  Switch to a Frosted Glass theme so your Live BG shines cleanly through panels.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updatePreferences({
+                                      theme: isDarkTheme(preferences.theme)
+                                        ? 'glass-dark'
+                                        : 'glass-light',
+                                    })
+                                  }
+                                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                                >
+                                  Use Frosted Glass
+                                </button>
+                              </div>
+                            )}
+
+                            {customBackgroundDataUrl && (
+                              <div className="relative h-32 w-full overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/[0.1]">
+                                {isVideoBg ? (
+                                  <video
+                                    key={customBackgroundDataUrl}
+                                    src={customBackgroundDataUrl}
+                                    autoPlay={liveOn}
+                                    loop
+                                    muted
+                                    playsInline
+                                    crossOrigin="anonymous"
+                                    ref={(el) => {
+                                      if (!el) return;
+                                      try {
+                                        el.playbackRate = bg.playbackSpeed ?? 1.0;
+                                      } catch {
+                                        // ignore
+                                      }
+                                      if (liveOn) void el.play().catch(() => undefined);
+                                      else el.pause();
+                                    }}
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                    style={{
+                                      objectPosition: `${bg.positionX}% ${bg.positionY}%`,
+                                      transform: `scale(${(bg.zoom / 100).toFixed(2)})`,
+                                      filter:
+                                        bg.blurPx > 0
+                                          ? `blur(${Math.min(12, bg.blurPx)}px)`
+                                          : undefined,
+                                    }}
+                                  />
+                                ) : (
+                                  <img
+                                    src={customBackgroundDataUrl}
+                                    alt="Live background preview"
+                                    crossOrigin="anonymous"
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                    style={{
+                                      objectPosition: `${bg.positionX}% ${bg.positionY}%`,
+                                      transform: `scale(${(bg.zoom / 100).toFixed(2)})`,
+                                      filter:
+                                        bg.blurPx > 0
+                                          ? `blur(${Math.min(12, bg.blurPx)}px)`
+                                          : undefined,
+                                    }}
+                                  />
+                                )}
+                                <div
+                                  className="absolute inset-0 bg-black"
+                                  style={{ opacity: bg.dimPercent / 100 }}
+                                />
+                                <div className="rz-glass-blur absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-bold tracking-wide text-white backdrop-blur-md">
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      isLiveCapable && liveOn
+                                        ? 'bg-emerald-400 animate-pulse'
+                                        : 'bg-zinc-400'
+                                    }`}
+                                  />
+                                  <span>{badgeLabel}</span>
+                                </div>
+                                {bg.extractedPalette && (
+                                  <div className="rz-glass-blur absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                                    <span
+                                      className="h-2.5 w-2.5 rounded-full border border-white/40"
+                                      style={{
+                                        backgroundColor:
+                                          bg.accentOverride || bg.extractedPalette.accent,
+                                      }}
+                                    />
+                                    <span>
+                                      WCAG AA {bg.extractedPalette.contrastRatio.toFixed(1)}:1
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <ToggleSwitch
+                              checked={bg.enabled}
+                              onChange={(v) => patchCustomBg({ enabled: v })}
+                              label="Show Custom Background"
+                              description="Display your live video or image background behind panels."
+                            />
+
+                            {isLiveCapable && (
+                              <ToggleSwitch
+                                checked={liveOn}
+                                onChange={(v) => patchCustomBg({ liveEnabled: v })}
+                                label="Live Motion (LIVE BG)"
+                                description="Animate your video/GIF background in real time, or pause on a static frame."
+                              />
+                            )}
+
+                            {isVideoBg && (
+                              <>
+                                <SliderControl
+                                  label="Live Playback Speed"
+                                  valueLabel={`${(bg.playbackSpeed ?? 1.0).toFixed(2)}×`}
+                                  value={speedPct}
+                                  min={25}
+                                  max={200}
+                                  disabled={!bg.enabled || !liveOn}
+                                  onChange={(v) =>
+                                    patchCustomBg({ playbackSpeed: Math.round(v) / 100 })
+                                  }
+                                />
+                                <ToggleSwitch
+                                  checked={bg.pauseWhenBackgrounded ?? true}
+                                  onChange={(v) => patchCustomBg({ pauseWhenBackgrounded: v })}
+                                  label="Auto-Pause When Backgrounded"
+                                  description="Pause video decoding when switching apps or locking screen to save Android battery."
+                                />
+                              </>
+                            )}
+
+                            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                              <SliderControl
+                                label="Horizontal Position"
+                                valueLabel={`${bg.positionX}%`}
+                                value={bg.positionX}
+                                min={0}
+                                max={100}
+                                disabled={!bg.enabled}
+                                onChange={(v) => patchCustomBg({ positionX: v })}
+                              />
+                              <SliderControl
+                                label="Vertical Position"
+                                valueLabel={`${bg.positionY}%`}
+                                value={bg.positionY}
+                                min={0}
+                                max={100}
+                                disabled={!bg.enabled}
+                                onChange={(v) => patchCustomBg({ positionY: v })}
+                              />
+                              <SliderControl
+                                label="Zoom"
+                                valueLabel={`${bg.zoom}%`}
+                                value={bg.zoom}
+                                min={100}
+                                max={200}
+                                disabled={!bg.enabled}
+                                onChange={(v) => patchCustomBg({ zoom: v })}
+                              />
+                              <SliderControl
+                                label="Background Blur"
+                                valueLabel={`${bg.blurPx}px`}
+                                value={bg.blurPx}
+                                min={0}
+                                max={32}
+                                disabled={!bg.enabled || preferences.performanceMode}
+                                onChange={(v) => patchCustomBg({ blurPx: v })}
+                              />
+                            </div>
+
+                            <SliderControl
+                              label="Readability Dim Scrim"
+                              valueLabel={`${bg.dimPercent}%`}
+                              value={bg.dimPercent}
+                              min={0}
+                              max={85}
+                              disabled={!bg.enabled}
+                              onChange={(v) => patchCustomBg({ dimPercent: v })}
+                            />
+
+                            <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+
+                            <ToggleSwitch
+                              checked={bg.autoColorSync}
+                              onChange={(v) => patchCustomBg({ autoColorSync: v })}
+                              label="Auto Color Sync"
+                              description="Automatically sync accent and contrast-safe text colors from the uploaded media."
+                            />
+
+                            {bg.autoColorSync && bg.extractedPalette && (
+                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.025] px-3.5 py-2.5 dark:bg-white/[0.03]">
+                                <div className="flex flex-wrap items-center gap-4">
+                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                    <span>Accent</span>
+                                    <input
+                                      type="color"
+                                      value={bg.accentOverride || bg.extractedPalette.accent}
+                                      onChange={(e) =>
+                                        patchCustomBg({ accentOverride: e.target.value })
+                                      }
+                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                    />
+                                  </label>
+                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                    <span>Surface</span>
+                                    <input
+                                      type="color"
+                                      value={bg.surfaceOverride || bg.extractedPalette.surfaceTint}
+                                      onChange={(e) =>
+                                        patchCustomBg({ surfaceOverride: e.target.value })
+                                      }
+                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                    />
+                                  </label>
+                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                    <span>Text</span>
+                                    <input
+                                      type="color"
+                                      value={bg.textOverride || bg.extractedPalette.textPrimary}
+                                      onChange={(e) =>
+                                        patchCustomBg({ textOverride: e.target.value })
+                                      }
+                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                    />
+                                  </label>
+                                </div>
+                                {(bg.accentOverride || bg.surfaceOverride || bg.textOverride) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      patchCustomBg({
+                                        accentOverride: null,
+                                        surfaceOverride: null,
+                                        textOverride: null,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
+                                  >
+                                    <RotateCcw size={11} />
+                                    Reset Auto
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </>
             )}
@@ -2726,6 +3011,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   </div>
                 </div>
 
+                {/* Rust Native Core Telemetry (Android / Mobile) */}
+                {mobile && rustMetrics && (
+                  <div className={cardCls}>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
+                        Rust Native Core (spotimobai-core)
+                      </p>
+                      <span className="rounded-full bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-orange-600 dark:text-orange-400">
+                        {rustMetrics.engine} v{rustMetrics.version ?? '0.1.0'}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12.5px]">
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Loopback Port</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          127.0.0.1:{rustMetrics.port ?? '—'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Stream Cache</span>
+                        <span className="font-semibold tabular-nums">
+                          {rustMetrics.streamCacheEntries ?? 0} entries
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">HLS Disk Cache</span>
+                        <span className="font-semibold tabular-nums">
+                          {formatFileSize(rustMetrics.hlsCacheBytes ?? 0)} ({rustMetrics.hlsCacheEntries ?? 0})
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Live BG Storage</span>
+                        <span className="font-semibold tabular-nums">
+                          {rustMetrics.liveBgBytes ? formatFileSize(rustMetrics.liveBgBytes) : 'Empty'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Proxied Traffic</span>
+                        <span className="font-semibold tabular-nums">
+                          {formatFileSize(rustMetrics.totalBytesProxied ?? 0)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#6E6E73] dark:text-[#98989F]">Active Streams</span>
+                        <span className="font-semibold tabular-nums">
+                          {rustMetrics.activeStreams ?? 0}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Live Logs */}
                 <div className={`${cardCls} flex flex-col gap-3`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2800,13 +3137,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               <div className={`${cardCls} flex flex-col gap-4`}>
                 <div>
                   <p className="text-[16px] font-bold text-[#111111] dark:text-[#F5F5F7]">
-                    SpotiMobai Desktop
+                    {mobile ? 'SpotiMobai Android (Rust Core)' : 'SpotiMobai Desktop'}
                   </p>
                   <p className="mt-1 text-[12.5px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
-                    Minimalist Windows desktop music client powered by an in-process Kaijin audio
-                    engine (<code className="font-mono text-[11.5px]">youtubei.js</code> +{' '}
-                    <code className="font-mono text-[11.5px]">yt-dlp</code>) and 48 kHz Web Audio
-                    DSP.
+                    {mobile ? (
+                      <>
+                        Android music client powered by a native Rust core (
+                        <code className="font-mono text-[11.5px]">spotimobai-core</code> via JNI:
+                        Tokio + Axum loopback proxy, concurrent HLS assembler, and persistent LIVE BG
+                        media server) and 48 kHz Web Audio DSP.
+                      </>
+                    ) : (
+                      <>
+                        Minimalist Windows desktop music client powered by an in-process Kaijin audio
+                        engine (<code className="font-mono text-[11.5px]">youtubei.js</code> +{' '}
+                        <code className="font-mono text-[11.5px]">yt-dlp</code>) and 48 kHz Web Audio
+                        DSP.
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />

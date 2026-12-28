@@ -3,6 +3,70 @@ import type { ExtractedPalette } from '@kaijin-re-zero/shared';
 export type RgbTuple = [number, number, number];
 
 export type ValidImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+export type ValidLiveMediaMime = ValidImageMime | 'video/mp4' | 'video/webm';
+
+export interface LiveMediaMagicResult {
+  mime: ValidLiveMediaMime;
+  ext: 'png' | 'jpg' | 'webp' | 'gif' | 'mp4' | 'webm';
+  mediaType: 'image' | 'video';
+  animated: boolean;
+}
+
+/**
+ * Validates image or live video content via magic bytes (PNG, JPEG, WebP, GIF, MP4, WebM).
+ */
+export function validateLiveMediaMagicBytes(bytes: Uint8Array): LiveMediaMagicResult | null {
+  const imgMime = validateImageMagicBytes(bytes);
+  if (imgMime) {
+    if (imgMime === 'image/png') {
+      return { mime: imgMime, ext: 'png', mediaType: 'image', animated: false };
+    }
+    if (imgMime === 'image/jpeg') {
+      return { mime: imgMime, ext: 'jpg', mediaType: 'image', animated: false };
+    }
+    if (imgMime === 'image/gif') {
+      return { mime: imgMime, ext: 'gif', mediaType: 'image', animated: true };
+    }
+    // WebP: check for ANIM chunk
+    let animated = false;
+    for (let i = 12; i + 4 <= bytes.length; i += 1) {
+      if (
+        bytes[i] === 0x41 &&
+        bytes[i + 1] === 0x4e &&
+        bytes[i + 2] === 0x49 &&
+        bytes[i + 3] === 0x4d
+      ) {
+        animated = true;
+        break;
+      }
+    }
+    return { mime: imgMime, ext: 'webp', mediaType: 'image', animated };
+  }
+
+  // MP4 / M4V / QuickTime ISO BMFF: offset 4..8 == "ftyp"
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return { mime: 'video/mp4', ext: 'mp4', mediaType: 'video', animated: true };
+  }
+
+  // WebM / Matroska EBML: 1A 45 DF A3
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return { mime: 'video/webm', ext: 'webm', mediaType: 'video', animated: true };
+  }
+
+  return null;
+}
 
 /**
  * Validates actual file content via magic bytes (never trusting file extensions).
@@ -433,6 +497,7 @@ function extractPaletteFromDataUrlOnMainThread(
 ): Promise<ExtractedPalette> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
         const size = 64;
@@ -454,5 +519,121 @@ function extractPaletteFromDataUrlOnMainThread(
     };
     img.onerror = () => reject(new Error('Failed to decode background image'));
     img.src = dataUrl;
+  });
+}
+
+/**
+ * Extracts a WCAG AA palette from either a video URL (sampling a representative frame at
+ * min(1s, 15% duration)) or an image/GIF/WebP URL (data: or CORS-enabled loopback HTTP).
+ */
+export async function extractPaletteFromMediaUrl(
+  mediaUrl: string,
+  mediaType: 'image' | 'video',
+  preferDark?: boolean,
+): Promise<ExtractedPalette> {
+  if (mediaType !== 'video') {
+    if (mediaUrl.startsWith('data:')) {
+      return extractPaletteFromDataUrl(mediaUrl, preferDark);
+    }
+    return extractPaletteFromDataUrlOnMainThread(mediaUrl, preferDark);
+  }
+
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video');
+    video.crossOrigin = 'anonymous';
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+
+    let settled = false;
+    const cleanup = () => {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    };
+    const finishOk = (palette: ExtractedPalette) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(palette);
+    };
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      reject(err);
+    };
+
+    const sampleCurrentFrame = () => {
+      try {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          finishErr(new Error('Canvas 2D context unavailable'));
+          return;
+        }
+        ctx.drawImage(video, 0, 0, size, size);
+        const imageData = ctx.getImageData(0, 0, size, size);
+        const raw = extractPaletteFromPixels(imageData.data, size, size);
+        finishOk(buildThemeFromImagePalette(raw, preferDark));
+      } catch (err) {
+        finishErr(err instanceof Error ? err : new Error('Failed to sample video frame'));
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      if (video.readyState >= 2) {
+        sampleCurrentFrame();
+      } else {
+        finishOk(
+          buildThemeFromImagePalette(
+            {
+              dominant: [24, 24, 30],
+              vibrant: [99, 102, 241],
+              averageLuminance: 0.14,
+            },
+            preferDark,
+          ),
+        );
+      }
+    }, 6000);
+
+    video.onloadeddata = () => {
+      const targetTime =
+        Number.isFinite(video.duration) && video.duration > 0.3
+          ? Math.min(1.0, video.duration * 0.15)
+          : 0;
+      if (targetTime > 0.05) {
+        video.onseeked = () => sampleCurrentFrame();
+        try {
+          video.currentTime = targetTime;
+        } catch {
+          sampleCurrentFrame();
+        }
+      } else {
+        sampleCurrentFrame();
+      }
+    };
+
+    video.onerror = () => {
+      finishOk(
+        buildThemeFromImagePalette(
+          {
+            dominant: [24, 24, 30],
+            vibrant: [99, 102, 241],
+            averageLuminance: 0.14,
+          },
+          preferDark,
+        ),
+      );
+    };
+
+    video.src = mediaUrl;
+    video.load();
   });
 }

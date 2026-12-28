@@ -50,6 +50,11 @@ export interface VisualAppearanceConfig {
 const DEFAULT_CUSTOM_BG_STATE: CustomBackgroundConfig = {
   enabled: false,
   imageFileName: null,
+  mediaType: 'image',
+  mimeType: null,
+  liveEnabled: true,
+  playbackSpeed: 1.0,
+  pauseWhenBackgrounded: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,

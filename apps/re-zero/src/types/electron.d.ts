@@ -117,6 +117,18 @@ export interface HotkeyRegisterResult {
   failed: string[];
 }
 
+export interface LiveBgLibraryItem {
+  id: string;
+  label: string;
+  subtitle?: string;
+  fileName: string;
+  dataUrl: string;
+  mediaType: 'image' | 'video';
+  mimeType: string;
+  sizeBytes?: number;
+  animated?: boolean;
+}
+
 export interface ReZeroElectronApi {
   windowControls: {
     minimize: () => Promise<void>;
@@ -147,10 +159,23 @@ export interface ReZeroElectronApi {
       error?: string;
       fileName?: string;
       dataUrl?: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      sizeBytes?: number;
+      animated?: boolean;
       width?: number;
       height?: number;
     }>;
     readDataUrl: (fileName: string) => Promise<string | null>;
+    getActiveMeta?: () => Promise<{
+      active: boolean;
+      fileName?: string;
+      dataUrl?: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      animated?: boolean;
+    } | null>;
+    listLibrary?: () => Promise<LiveBgLibraryItem[]>;
     clear: () => Promise<boolean>;
   };
   backend: {

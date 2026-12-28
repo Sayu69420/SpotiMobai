@@ -7,6 +7,7 @@ import {
   extractPaletteFromPixels,
   hexToRgb,
   validateImageMagicBytes,
+  validateLiveMediaMagicBytes,
 } from '../src/lib/paletteExtractor.js';
 
 describe('paletteExtractor (Magic Bytes, K-Means & WCAG AA Contrast)', () => {
@@ -25,6 +26,34 @@ describe('paletteExtractor (Magic Bytes, K-Means & WCAG AA Contrast)', () => {
     assert.equal(validateImageMagicBytes(webp), 'image/webp');
     assert.equal(validateImageMagicBytes(htmlSpoof), null);
     assert.equal(validateImageMagicBytes(new Uint8Array([1, 2, 3])), null);
+  });
+
+  it('validates live video (MP4, WebM) and animated WebP/GIF magic bytes', () => {
+    const mp4 = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+    const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+    const animWebp = new TextEncoder().encode('RIFF____WEBPVP8X____ANIM');
+
+    assert.deepEqual(validateLiveMediaMagicBytes(mp4), {
+      mime: 'video/mp4',
+      ext: 'mp4',
+      mediaType: 'video',
+      animated: true,
+    });
+    assert.deepEqual(validateLiveMediaMagicBytes(webm), {
+      mime: 'video/webm',
+      ext: 'webm',
+      mediaType: 'video',
+      animated: true,
+    });
+    assert.deepEqual(validateLiveMediaMagicBytes(animWebp), {
+      mime: 'image/webp',
+      ext: 'webp',
+      mediaType: 'image',
+      animated: true,
+    });
+    assert.equal(validateLiveMediaMagicBytes(new TextEncoder().encode('hello world')), null);
   });
 
   it('extracts dominant and vibrant clusters via k-means and guarantees >= 4.5:1 WCAG AA contrast', () => {

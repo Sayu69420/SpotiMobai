@@ -155,11 +155,11 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
   }
 }
 
-// --- Custom background storage (mobile shim: WebView file picker + localStorage) ---
+// --- Live & Custom background storage (Rust native storage on Android, dev proxy in browser) ---
 
 const BG_STORAGE_KEY = 're-zero-custom-background:v1';
-const MAX_BG_BYTES = 15 * 1024 * 1024;
-const MAX_BG_DIM = 2560;
+const MAX_VIDEO_BG_BYTES = 100 * 1024 * 1024;
+const MAX_IMAGE_BG_BYTES = 25 * 1024 * 1024;
 
 interface StoredBackground {
   fileName: string;
@@ -180,52 +180,11 @@ function readStoredBackground(): StoredBackground | null {
   }
 }
 
-function detectImageMagic(bytes: Uint8Array): { mime: string; ext: string } | null {
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return { mime: 'image/png', ext: 'png' };
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return { mime: 'image/jpeg', ext: 'jpg' };
-  }
-  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
-    return { mime: 'image/gif', ext: 'gif' };
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return { mime: 'image/webp', ext: 'webp' };
-  }
-  return null;
-}
-
-function hashBackgroundName(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, '0');
-}
-
-function pickImageFileFromDevice(): Promise<File | null> {
+function pickMediaFileFromDevice(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    input.accept = 'video/mp4,video/webm,image/gif,image/webp,image/png,image/jpeg';
     input.style.position = 'fixed';
     input.style.left = '-9999px';
     document.body.appendChild(input);
@@ -244,96 +203,267 @@ function pickImageFileFromDevice(): Promise<File | null> {
   });
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve(typeof reader.result === 'string' ? reader.result : '');
-    reader.onerror = () => reject(new Error('Could not read the image file.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Could not decode the image file.'));
-    img.src = dataUrl;
-  });
-}
-
 async function importBackgroundOnDevice(): Promise<{
   ok: boolean;
   canceled?: boolean;
   error?: string;
   fileName?: string;
   dataUrl?: string;
+  mediaType?: 'image' | 'video';
+  mimeType?: string;
+  sizeBytes?: number;
+  animated?: boolean;
   width?: number;
   height?: number;
 }> {
-  const file = await pickImageFileFromDevice();
-  if (!file) return { ok: false, canceled: true };
-  if (file.size === 0 || file.size > MAX_BG_BYTES) {
-    return { ok: false, error: 'Image must be between 1 byte and 15 MB.' };
-  }
-  const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-  const magic = detectImageMagic(headerBytes);
-  if (!magic) {
-    return { ok: false, error: 'Unsupported or invalid image file (PNG, JPEG, WebP, or GIF required).' };
-  }
-  let dataUrl = await fileToDataUrl(file);
-  let finalMime = magic.mime;
-  let finalExt = magic.ext;
-  let width = 0;
-  let height = 0;
-  const img = await loadImageElement(dataUrl);
-  width = img.naturalWidth || img.width;
-  height = img.naturalHeight || img.height;
-
-  const needsResize = Math.max(width, height) > MAX_BG_DIM;
-  const tooBigForStorage = dataUrl.length > 3_500_000;
-  if (magic.ext !== 'gif' && (needsResize || tooBigForStorage)) {
-    const maxDim = needsResize ? MAX_BG_DIM : Math.min(1920, Math.max(width, height) || 1920);
-    const scale = Math.min(1, maxDim / Math.max(width, height));
-    const targetW = Math.max(1, Math.round(width * scale));
-    const targetH = Math.max(1, Math.round(height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      if (magic.ext === 'png' && !tooBigForStorage) {
-        dataUrl = canvas.toDataURL('image/png');
-        finalMime = 'image/png';
-        finalExt = 'png';
-      } else {
-        dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        finalMime = 'image/jpeg';
-        finalExt = 'jpg';
+  // Native Android: SAF picker -> detached POSIX FD -> Rust native storage & HTTP 206 server
+  if (isNativeCapacitor()) {
+    try {
+      const info = await loadRuntimeInfo();
+      const res = await ReZeroNative.pickLiveBackground();
+      if (res.canceled) return { ok: false, canceled: true };
+      if (!res.ok || !res.fileName) {
+        return { ok: false, error: res.error || 'Failed to import live background.' };
       }
-      width = targetW;
-      height = targetH;
+      const mediaUrl =
+        res.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(res.fileName)}`;
+      return {
+        ok: true,
+        fileName: res.fileName,
+        dataUrl: mediaUrl,
+        mediaType: res.mediaType ?? 'image',
+        mimeType: res.mime,
+        sizeBytes: res.sizeBytes,
+        animated: res.animated,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to pick live background.',
+      };
     }
   }
 
-  if (dataUrl.length > 4_500_000) {
-    return { ok: false, error: 'Image is too large to store on this device. Try a smaller image.' };
+  // Browser dev mode: upload binary stream to mobileDevProxy (/api/bg/upload)
+  const file = await pickMediaFileFromDevice();
+  if (!file) return { ok: false, canceled: true };
+  const isVideoHint = file.type.startsWith('video/') || /\.(mp4|m4v|webm)$/i.test(file.name);
+  const maxBytes = isVideoHint ? MAX_VIDEO_BG_BYTES : MAX_IMAGE_BG_BYTES;
+  if (file.size === 0 || file.size > maxBytes) {
+    return {
+      ok: false,
+      error: isVideoHint
+        ? 'Live video background must be under 100 MB.'
+        : 'Image background must be under 25 MB.',
+    };
   }
-  const fileName = `bg-${hashBackgroundName(dataUrl)}.${finalExt}`;
+
   try {
-    window.localStorage.setItem(BG_STORAGE_KEY, JSON.stringify({ fileName, dataUrl }));
-  } catch {
-    return { ok: false, error: 'Not enough storage on this device for the background image.' };
+    const info = await loadRuntimeInfo();
+    const res = await fetch(`${info.bridgeUrl}/api/bg/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name),
+      },
+      body: file,
+    });
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      error?: { message?: string } | string;
+      fileName?: string;
+      mime?: string;
+      mediaType?: 'image' | 'video';
+      sizeBytes?: number;
+      animated?: boolean;
+      url?: string;
+    };
+    if (!res.ok || !payload.ok || !payload.fileName) {
+      const msg =
+        typeof payload.error === 'string'
+          ? payload.error
+          : payload.error?.message || 'Failed to upload live background.';
+      return { ok: false, error: msg };
+    }
+    const mediaUrl = `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(payload.fileName)}`;
+    return {
+      ok: true,
+      fileName: payload.fileName,
+      dataUrl: mediaUrl,
+      mediaType: payload.mediaType ?? 'image',
+      mimeType: payload.mime,
+      sizeBytes: payload.sizeBytes,
+      animated: payload.animated,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to upload live background.',
+    };
   }
-  return {
-    ok: true,
-    fileName,
-    dataUrl,
-    width,
-    height,
-  };
+}
+
+async function readBackgroundMediaUrl(fileName: string): Promise<string | null> {
+  try {
+    const info = await loadRuntimeInfo();
+    if (fileName) {
+      const directUrl = `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(fileName)}`;
+      try {
+        const head = await fetch(directUrl, { method: 'HEAD' });
+        if (head.ok) return directUrl;
+      } catch {
+        // fall through to metadata lookup
+      }
+    }
+    if (isNativeCapacitor()) {
+      const meta = await ReZeroNative.getLiveBackground();
+      if (meta.active && meta.fileName) {
+        if (!fileName || meta.fileName === fileName) {
+          return (
+            meta.url ||
+            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`
+          );
+        }
+      }
+    } else {
+      const res = await fetch(`${info.bridgeUrl}/api/bg/meta`);
+      if (res.ok) {
+        const data = (await res.json()) as { active?: { fileName?: string } | null };
+        if (data.active?.fileName && (!fileName || data.active.fileName === fileName)) {
+          return `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(data.active.fileName)}`;
+        }
+      }
+    }
+  } catch {
+    // Fall through to legacy localStorage lookup
+  }
+  const stored = readStoredBackground();
+  if (!stored || stored.fileName !== fileName) return null;
+  return stored.dataUrl;
+}
+
+async function listBackgroundLibrary(): Promise<
+  Array<{
+    id: string;
+    label: string;
+    subtitle?: string;
+    fileName: string;
+    dataUrl: string;
+    mediaType: 'image' | 'video';
+    mimeType: string;
+    sizeBytes?: number;
+    animated?: boolean;
+  }>
+> {
+  try {
+    const info = await loadRuntimeInfo();
+    const res = await fetch(`${info.bridgeUrl}/api/bg/live/library.json`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object' && typeof (item as { fileName?: unknown }).fileName === 'string'),
+      )
+      .map((item) => {
+        const fileName = String(item.fileName);
+        const mediaType: 'image' | 'video' =
+          item.mediaType === 'video' || /\.(mp4|m4v|webm)$/i.test(fileName) ? 'video' : 'image';
+        return {
+          id: typeof item.id === 'string' ? item.id : fileName,
+          label: typeof item.label === 'string' ? item.label : fileName,
+          subtitle: typeof item.subtitle === 'string' ? item.subtitle : undefined,
+          fileName,
+          dataUrl: `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(fileName)}`,
+          mediaType,
+          mimeType:
+            typeof item.mimeType === 'string'
+              ? item.mimeType
+              : mediaType === 'video'
+                ? 'video/mp4'
+                : 'image/png',
+          sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+          animated: typeof item.animated === 'boolean' ? item.animated : mediaType === 'video',
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function getActiveBackgroundMeta(): Promise<{
+  active: boolean;
+  fileName?: string;
+  dataUrl?: string;
+  mediaType?: 'image' | 'video';
+  mimeType?: string;
+  animated?: boolean;
+} | null> {
+  try {
+    const info = await loadRuntimeInfo();
+    if (isNativeCapacitor()) {
+      const meta = await ReZeroNative.getLiveBackground();
+      if (meta.active && meta.fileName) {
+        return {
+          active: true,
+          fileName: meta.fileName,
+          dataUrl:
+            meta.url ||
+            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`,
+          mediaType: meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image'),
+          mimeType: meta.mime,
+          animated: meta.animated,
+        };
+      }
+      return { active: false };
+    }
+    const res = await fetch(`${info.bridgeUrl}/api/bg/meta`);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        active?: {
+          fileName?: string;
+          mime?: string;
+          mediaType?: 'image' | 'video';
+          animated?: boolean;
+        } | null;
+      };
+      if (data.active?.fileName) {
+        return {
+          active: true,
+          fileName: data.active.fileName,
+          dataUrl: `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(data.active.fileName)}`,
+          mediaType: data.active.mediaType ?? 'image',
+          mimeType: data.active.mime,
+          animated: data.active.animated,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { active: false };
+}
+
+async function clearBackgroundOnDevice(): Promise<boolean> {
+  try {
+    window.localStorage.removeItem(BG_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    if (isNativeCapacitor()) {
+      await ReZeroNative.clearLiveBackground();
+    } else {
+      const info = await loadRuntimeInfo();
+      await fetch(`${info.bridgeUrl}/api/bg/live`, { method: 'DELETE' });
+    }
+  } catch {
+    // ignore
+  }
+  return true;
 }
 
 function createReZeroShim(): ReZeroElectronApi {
@@ -374,19 +504,10 @@ function createReZeroShim(): ReZeroElectronApi {
     },
     backgrounds: {
       pickAndImport: () => importBackgroundOnDevice(),
-      readDataUrl: async (fileName) => {
-        const stored = readStoredBackground();
-        if (!stored || stored.fileName !== fileName) return null;
-        return stored.dataUrl;
-      },
-      clear: async () => {
-        try {
-          window.localStorage.removeItem(BG_STORAGE_KEY);
-        } catch {
-          // ignore
-        }
-        return true;
-      },
+      readDataUrl: (fileName) => readBackgroundMediaUrl(fileName),
+      getActiveMeta: () => getActiveBackgroundMeta(),
+      listLibrary: () => listBackgroundLibrary(),
+      clear: () => clearBackgroundOnDevice(),
     },
     backend: {
       getStatus: async () => buildBackendStatus(),
@@ -562,7 +683,7 @@ function toNativeStreamInfo(stream: ProxyResolvedStream): NativeStreamInfo {
   return {
     url: stream.url,
     userAgent: stream.userAgent,
-    headers: stream.headers,
+    headers: stream.headers ?? {},
     contentType: stream.contentType,
     codec: stream.codec,
     bitrateKbps: stream.bitrateKbps,

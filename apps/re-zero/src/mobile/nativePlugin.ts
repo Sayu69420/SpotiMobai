@@ -22,6 +22,35 @@ export interface NativeRuntimeInfo {
   host: string;
   port: number;
   token: string;
+  engine?: string;
+}
+
+export interface NativeLiveBgResult {
+  ok?: boolean;
+  active?: boolean;
+  canceled?: boolean;
+  error?: string;
+  fileName?: string;
+  mime?: string;
+  mediaType?: 'image' | 'video';
+  sizeBytes?: number;
+  updatedAtMs?: number;
+  animated?: boolean;
+  url?: string;
+}
+
+export interface NativeRustEngineInfo {
+  engine: string;
+  version?: string;
+  port?: number;
+  uptimeMs?: number;
+  activeStreams?: number;
+  streamCacheEntries?: number;
+  hlsCacheBytes?: number;
+  hlsCacheEntries?: number;
+  liveBgFileName?: string | null;
+  liveBgBytes?: number;
+  totalBytesProxied?: number;
 }
 
 export interface NativeNowPlayingPayload {
@@ -82,6 +111,14 @@ export interface ReZeroNativePlugin {
   }>;
   /** Scans the chosen Android folder for local audio files (cached unless force is true). */
   scanLocalFiles(options?: { force?: boolean }): Promise<NativeLocalScanResult>;
+  /** Opens Android SAF picker for a live video/animated/static background imported into Rust storage. */
+  pickLiveBackground(): Promise<NativeLiveBgResult>;
+  /** Reads active Live BG metadata and its current loopback URL from Rust storage. */
+  getLiveBackground(): Promise<NativeLiveBgResult>;
+  /** Deletes the active Live BG from Rust native storage. */
+  clearLiveBackground(): Promise<{ ok: boolean }>;
+  /** Reads live telemetry from the Rust native core. */
+  getRustEngineInfo(): Promise<NativeRustEngineInfo>;
 }
 
 /** Native bridge registered in MainActivity.kt. Only call when running natively. */

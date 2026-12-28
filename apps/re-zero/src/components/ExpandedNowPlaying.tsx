@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  CheckCircle2,
   ChevronDown,
+  Download,
   Heart,
   Infinity as InfinityIcon,
   Loader2,
@@ -24,7 +26,12 @@ import {
   sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
-import { useLibraryStore } from '@/store/useLibraryStore';
+import { isMobileRuntime } from '@/mobile/mode';
+import {
+  findOfflineEntry,
+  isTrackDownloading,
+  useLibraryStore,
+} from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
@@ -56,6 +63,10 @@ export const ExpandedNowPlaying: React.FC = () => {
 
   const favoriteIds = useLibraryStore((s) => s.favoriteIds);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const offlineById = useLibraryStore((s) => s.offlineById);
+  const downloadingIds = useLibraryStore((s) => s.downloadingIds);
+  const downloadTrack = useLibraryStore((s) => s.downloadTrack);
+  const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
 
   const [eqOpen, setEqOpen] = useState(false);
   const [seekPreviewMs, setSeekPreviewMs] = useState<number | null>(null);
@@ -74,6 +85,11 @@ export const ExpandedNowPlaying: React.FC = () => {
   );
   const isPlaying = player.status === 'playing' || (player.playing && !player.paused && player.status !== 'error');
   const isFavorited = Boolean(track && (favoriteIds[track.identifier] || player.isFavorited));
+  const isDownloaded = Boolean(track && findOfflineEntry(offlineById, track));
+  const isDownloading = Boolean(track && isTrackDownloading(downloadingIds, track));
+  const canDownload = Boolean(
+    track && isMobileRuntime() && track.source !== 'local' && !track.isStream,
+  );
   const dark = isDarkTheme(theme);
 
   useEffect(() => {
@@ -281,6 +297,12 @@ export const ExpandedNowPlaying: React.FC = () => {
                             {player.streamCodec}
                           </span>
                         )}
+                        {isDownloaded && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 size={11} />
+                            Offline
+                          </span>
+                        )}
                         {track.requester && (
                           <span className="truncate">
                             Requested by {track.requester.displayName}
@@ -289,19 +311,63 @@ export const ExpandedNowPlaying: React.FC = () => {
                       </div>
                     </div>
 
-                    <motion.button
-                      whileTap={{ scale: 0.85 }}
-                      type="button"
-                      onClick={() => void toggleFavorite(track)}
-                      aria-label={isFavorited ? 'Remove from favorites' : 'Save to favorites'}
-                      className={`mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
-                        isFavorited
-                          ? 'bg-rose-500/10 text-rose-500'
-                          : 'bg-black/[0.045] text-[#6E6E73] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white'
-                      }`}
-                    >
-                      <Heart size={18} fill={isFavorited ? 'currentColor' : 'none'} />
-                    </motion.button>
+                    <div className="mt-1 flex shrink-0 items-center gap-2">
+                      {canDownload && (
+                        <motion.button
+                          whileTap={{ scale: 0.85 }}
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => {
+                            if (isDownloaded) {
+                              void removeOfflineTrack(track);
+                            } else {
+                              void downloadTrack(track);
+                            }
+                          }}
+                          title={
+                            isDownloading
+                              ? 'Downloading for offline…'
+                              : isDownloaded
+                                ? 'Remove offline download'
+                                : 'Download for offline'
+                          }
+                          aria-label={
+                            isDownloading
+                              ? 'Downloading for offline'
+                              : isDownloaded
+                                ? 'Remove offline download'
+                                : 'Download for offline'
+                          }
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                            isDownloading || isDownloaded
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : 'bg-black/[0.045] text-[#6E6E73] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white'
+                          }`}
+                        >
+                          {isDownloading ? (
+                            <Loader2 size={18} className="animate-spin" />
+                          ) : isDownloaded ? (
+                            <CheckCircle2 size={18} />
+                          ) : (
+                            <Download size={18} />
+                          )}
+                        </motion.button>
+                      )}
+
+                      <motion.button
+                        whileTap={{ scale: 0.85 }}
+                        type="button"
+                        onClick={() => void toggleFavorite(track)}
+                        aria-label={isFavorited ? 'Remove from favorites' : 'Save to favorites'}
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                          isFavorited
+                            ? 'bg-rose-500/10 text-rose-500'
+                            : 'bg-black/[0.045] text-[#6E6E73] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white'
+                        }`}
+                      >
+                        <Heart size={18} fill={isFavorited ? 'currentColor' : 'none'} />
+                      </motion.button>
+                    </div>
                   </div>
 
                   {/* Interactive seek bar */}

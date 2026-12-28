@@ -189,6 +189,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
 
   const history = useLibraryStore((s) => s.history);
   const favorites = useLibraryStore((s) => s.favorites);
+  const cachedTracks = useLibraryStore((s) => s.cachedTracks);
   const localFiles = useLibraryStore((s) => s.localFiles);
   const localMusicDir = useLibraryStore((s) => s.localMusicDir);
   const loadingLocal = useLibraryStore((s) => s.loadingLocal);
@@ -241,6 +242,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
       }
     };
 
+    for (const entry of cachedTracks) pushIfMatch(entry);
     for (const fav of favorites) pushIfMatch(fav);
     if (source === 'all') {
       for (const file of localFiles) {
@@ -256,7 +258,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     for (const entry of history) pushIfMatch(entry);
 
     return matches;
-  }, [source, isDirectUrl, trimmedQuery, favorites, localFiles, history]);
+  }, [source, isDirectUrl, trimmedQuery, cachedTracks, favorites, localFiles, history]);
 
   const runRemoteSearch = (targetQuery: string, targetSource: SearchTabSource, urlMode: boolean) => {
     abortRef.current?.abort();

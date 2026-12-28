@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep JNI entry points and callbacks for the Rust native core (libspotimobai_core.so)
+-keep class com.spotibai.mobile.RustBridge { *; }
+-keep class com.spotibai.mobile.RustBridge$* { *; }

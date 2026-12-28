@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  Download,
   Heart,
   ListEnd,
   ListPlus,
+  Loader2,
   Play,
   Plus,
   Trash2,
@@ -13,8 +16,13 @@ import {
   type Track,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
+import { isMobileRuntime } from '@/mobile/mode';
 import { useConnectionStore } from '@/store/useConnectionStore';
-import { useLibraryStore } from '@/store/useLibraryStore';
+import {
+  findOfflineEntry,
+  isTrackDownloading,
+  useLibraryStore,
+} from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
@@ -49,10 +57,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const isFavorited = useLibraryStore((s) => Boolean(s.favoriteIds[track.identifier]));
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const isDownloaded = useLibraryStore((s) => Boolean(findOfflineEntry(s.offlineById, track)));
+  const isDownloading = useLibraryStore((s) => isTrackDownloading(s.downloadingIds, track));
+  const downloadTrack = useLibraryStore((s) => s.downloadTrack);
   const playlists = useLibraryStore((s) => s.playlists);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const openTrackContextMenu = useUiStore((s) => s.openTrackContextMenu);
   const pushRoute = useUiStore((s) => s.pushRoute);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const canDownload = isMobileRuntime() && track.source !== 'local' && !track.isStream;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -248,6 +262,51 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             </div>
           )}
         </div>
+
+        {/* Offline Download button (mobile) */}
+        {canDownload && (
+          <button
+            type="button"
+            disabled={isDownloading}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isDownloaded) {
+                pushToast('info', 'Saved for offline — manage in Library → Offline');
+              } else {
+                void downloadTrack(track);
+              }
+            }}
+            title={
+              isDownloading
+                ? 'Downloading for offline…'
+                : isDownloaded
+                  ? 'Saved for offline'
+                  : 'Download for offline'
+            }
+            aria-label={
+              isDownloading
+                ? 'Downloading for offline'
+                : isDownloaded
+                  ? 'Saved for offline'
+                  : 'Download for offline'
+            }
+            className={`rz-offline-dl-btn flex h-8 w-8 items-center justify-center rounded-full transition ${
+              isDownloading
+                ? 'opacity-100 bg-emerald-500/12 text-emerald-500'
+                : isDownloaded
+                  ? 'opacity-100 bg-emerald-500/12 text-emerald-500'
+                  : 'text-[#6E6E73] opacity-0 hover:bg-black/[0.06] hover:text-[#111111] group-hover:opacity-100 focus:opacity-100 dark:text-[#98989F] dark:hover:bg-white/[0.1] dark:hover:text-white'
+            }`}
+          >
+            {isDownloading ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : isDownloaded ? (
+              <CheckCircle2 size={15} />
+            ) : (
+              <Download size={15} />
+            )}
+          </button>
+        )}
 
         {/* Favorite Heart */}
         <button

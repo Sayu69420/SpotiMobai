@@ -10,10 +10,11 @@ import {
 } from '@kaijin-re-zero/shared';
 import { apiClient } from '@/lib/apiClient';
 import { localAudioEngine } from '@/lib/localAudioEngine';
+import { extractPaletteFromMediaUrl } from '@/lib/paletteExtractor';
 import { socketClient } from '@/lib/socketClient';
 import { useLibraryStore } from './useLibraryStore';
 import { usePlayerStore } from './usePlayerStore';
-import { useUiStore } from './useUiStore';
+import { isDarkTheme, isGlassTheme, useUiStore } from './useUiStore';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'unauthorized';
 
@@ -22,6 +23,11 @@ const LOCAL_PREFS_STORAGE_KEY = 're-zero-desktop-prefs';
 export const DEFAULT_CUSTOM_BACKGROUND: DesktopPreferences['customBackground'] = {
   enabled: false,
   imageFileName: null,
+  mediaType: 'image',
+  mimeType: null,
+  liveEnabled: true,
+  playbackSpeed: 1.0,
+  pauseWhenBackgrounded: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,
@@ -258,6 +264,39 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         ?.readDataUrl(prefs.customBackground.imageFileName)
         .then((dataUrl) => {
           useUiStore.getState().setCustomBackgroundDataUrl(dataUrl);
+        })
+        .catch(() => undefined);
+    } else if (!prefs.customBackground.imageFileName && window.reZero?.backgrounds?.getActiveMeta) {
+      void window.reZero.backgrounds
+        .getActiveMeta()
+        .then(async (meta) => {
+          if (!meta?.active || !meta.fileName || !meta.dataUrl) return;
+          useUiStore.getState().setCustomBackgroundDataUrl(meta.dataUrl);
+          const mediaType: 'image' | 'video' =
+            meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image');
+          const palette = await extractPaletteFromMediaUrl(
+            meta.dataUrl,
+            mediaType,
+            isDarkTheme(prefs.theme),
+          ).catch(() => null);
+          const nextTheme = isGlassTheme(prefs.theme)
+            ? prefs.theme
+            : isDarkTheme(prefs.theme)
+              ? 'glass-dark'
+              : 'glass-light';
+          await get().updatePreferences({
+            theme: nextTheme,
+            customBackground: {
+              ...prefs.customBackground,
+              enabled: true,
+              imageFileName: meta.fileName,
+              mediaType,
+              mimeType: meta.mimeType ?? (mediaType === 'video' ? 'video/mp4' : 'image/png'),
+              liveEnabled: true,
+              dimPercent: 30,
+              extractedPalette: palette,
+            },
+          });
         })
         .catch(() => undefined);
     }

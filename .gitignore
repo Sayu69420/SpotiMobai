@@ -30,3 +30,7 @@ music/*
 Thumbs.db
 *.log
 npm-debug.log*
+
+# Rust native Android core build outputs (compiled via npm run build:rust:android)
+apps/droid/rust/*/target/
+apps/droid/android/app/src/main/jniLibs/

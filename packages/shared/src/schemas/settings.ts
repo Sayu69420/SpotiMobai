@@ -59,9 +59,17 @@ export const ExtractedPaletteSchema = z.object({
 });
 export type ExtractedPalette = z.infer<typeof ExtractedPaletteSchema>;
 
+export const BackgroundMediaTypeSchema = z.enum(['image', 'video']);
+export type BackgroundMediaType = z.infer<typeof BackgroundMediaTypeSchema>;
+
 export const CustomBackgroundConfigSchema = z.object({
   enabled: z.boolean().default(false),
   imageFileName: z.string().nullable().default(null),
+  mediaType: BackgroundMediaTypeSchema.default('image'),
+  mimeType: z.string().nullable().default(null),
+  liveEnabled: z.boolean().default(true),
+  playbackSpeed: z.number().min(0.25).max(2.0).default(1.0),
+  pauseWhenBackgrounded: z.boolean().default(true),
   positionX: z.number().min(0).max(100).default(50),
   positionY: z.number().min(0).max(100).default(50),
   zoom: z.number().min(100).max(200).default(100),
@@ -136,6 +144,11 @@ export const DesktopPreferencesSchema = z.object({
   customBackground: CustomBackgroundConfigSchema.default({
     enabled: false,
     imageFileName: null,
+    mediaType: 'image',
+    mimeType: null,
+    liveEnabled: true,
+    playbackSpeed: 1.0,
+    pauseWhenBackgrounded: true,
     positionX: 50,
     positionY: 50,
     zoom: 100,

@@ -42,6 +42,11 @@ const VALID_TEXTURES: ReadonlySet<TexturePreset> = new Set([
 export const DEFAULT_CUSTOM_BACKGROUND: CustomBackgroundConfig = {
   enabled: false,
   imageFileName: null,
+  mediaType: 'image',
+  mimeType: null,
+  liveEnabled: true,
+  playbackSpeed: 1.0,
+  pauseWhenBackgrounded: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,
@@ -285,9 +290,29 @@ function normalizeCustomBackground(
         ? path.basename(src.imageFileName.trim())
         : base.imageFileName;
 
+  const mediaType: CustomBackgroundConfig['mediaType'] =
+    src.mediaType === 'video' || src.mediaType === 'image' ? src.mediaType : base.mediaType;
+  const mimeType =
+    src.mimeType === null
+      ? null
+      : typeof src.mimeType === 'string' && src.mimeType.trim().length > 0
+        ? src.mimeType.trim()
+        : base.mimeType;
+  const rawSpeed = typeof src.playbackSpeed === 'number' && Number.isFinite(src.playbackSpeed)
+    ? Math.max(0.25, Math.min(2.0, src.playbackSpeed))
+    : base.playbackSpeed;
+
   return {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : base.enabled,
     imageFileName: fileName,
+    mediaType,
+    mimeType,
+    liveEnabled: typeof src.liveEnabled === 'boolean' ? src.liveEnabled : base.liveEnabled,
+    playbackSpeed: rawSpeed,
+    pauseWhenBackgrounded:
+      typeof src.pauseWhenBackgrounded === 'boolean'
+        ? src.pauseWhenBackgrounded
+        : base.pauseWhenBackgrounded,
     positionX: clampInt(src.positionX, 0, 100, base.positionX),
     positionY: clampInt(src.positionY, 0, 100, base.positionY),
     zoom: clampInt(src.zoom, 100, 200, base.zoom),

@@ -1,83 +1,58 @@
-# SpotiMobai for Android
+# SpotiMobai for Android (Rust Native Core + LIVE BG)
 
-An Android build of SpotiMobai. It runs the same React renderer as the desktop app inside a
-[Capacitor](https://capacitorjs.com) WebView, with the audio engine running in-process in
-TypeScript and a small native layer for streaming and media controls.
+An Android build of SpotiMobai powered by a **native Rust core** (`libspotimobai_core.so` via JNI/NDK) hosting the loopback HTTP/206 audio proxy, concurrent HLS assembler, CORS-free HTTP relay, image fetcher, and persistent **LIVE BG** media server, paired with the Re-Zero React UI (`apps/re-zero`) and 48 kHz Web Audio 15-band EQ/DSP.
 
 ## Architecture
 
 ```text
-Android Activity (WebView)
+Android Activity (Capacitor WebView)
   └─ Re-Zero renderer (React, apps/re-zero)
-       └─ MobileShell (touch UI: bottom tabs, mini player, queue & now-playing sheets)
-       └─ Mobile engine (apps/re-zero/src/mobile, TypeScript, runs in the WebView)
-            ├─ YouTube / YT Music (InnerTube + HTML), SoundCloud, Spotify mirroring
-            ├─ Playlists, favorites, history, stats, lyrics (LRCLIB), discovery, artists
+       ├─ MobileShell (touch UI: bottom tabs, mini player, queue & now-playing sheets)
+       ├─ ThemeBackdropLayer (GPU-composited LIVE BG <video>/<img> + WCAG AA Auto Color Sync)
+       └─ Mobile engine (apps/re-zero/src/mobile, TypeScript)
+            ├─ YouTube / YT Music, SoundCloud, Spotify mirroring, LRCLIB lyrics
             └─ Persistence via localStorage (JSON repositories)
-  └─ ReZeroNative Capacitor plugin (Kotlin/Java, apps/droid/android/.../com/SpotiMobai/mobile)
-       ├─ Loopback HTTP audio proxy (127.0.0.1) → Range/206 streaming, HLS → m4a assembly
-       ├─ CORS-free `/api/fetch` relay for provider HTTP calls
-       ├─ PlaybackService: foreground media notification + MediaSession + wake lock
-       └─ Image fetch (data URLs), external links, back-button bridge
+  └─ ReZeroNative Capacitor plugin (thin Java shell)
+       ├─ RustBridge (JNI) ──▶ libspotimobai_core.so (Rust: Tokio + Axum + Reqwest/rustls)
+       │    ├─ Loopback HTTP/206 audio proxy (127.0.0.1:0) + 15-min stream cache + 403/410 refresh retry
+       │    ├─ Concurrent HLS (m3u8 -> m4a) assembler with 256 MB LRU disk cache
+       │    ├─ Local Android SAF content:// Range/206 streaming via detached POSIX FDs
+       │    ├─ CORS-free /api/fetch relay & native image data-URL fetcher
+       │    ├─ Persistent LIVE BG storage (<filesDir>/live-backgrounds/) with magic-byte validation
+       │    │    & HTTP 206 Range streaming (/api/bg/live/{fileName}) for MP4/WebM/GIF/WebP/PNG/JPEG
+       │    └─ Live telemetry endpoint (/api/rust/health)
+       └─ PlaybackService: foreground media notification + MediaSession + wake lock
 ```
 
-Why a loopback proxy? The WebView cannot play cross-origin audio streams directly (CORS and
-opaque redirects), and provider APIs do not send permissive CORS headers. The native proxy is not
-CORS-constrained, mirrors the desktop Kaijin bridge's `/api/audio/stream` contract, and lets the
-existing renderer/player code work unchanged. Stream URLs are resolved on demand by the WebView
-engine (native calls `window.__reZeroResolveStream(...)` and waits for the resolved stream).
+## LIVE BG Feature
 
-## Development (no Android device required)
+Open **Settings → Appearance → Live & Custom Background**:
+- Upload looping **MP4 / WebM** videos (up to 100 MB) or animated/static **GIF / WebP / PNG / JPEG** images (up to 25 MB).
+- On Android, files are imported directly from the Android system picker (`ACTION_OPEN_DOCUMENT`) into Rust native storage via a detached POSIX file descriptor — zero WebView memory bloat and no `localStorage` 5 MB limit.
+- Served over HTTP 206 Range requests (`http://127.0.0.1:<port>/api/bg/live/<fileName>`) with `Access-Control-Allow-Origin: *` for seamless looping and deterministic k-means WCAG AA Auto Color Sync from sampled video frames.
+- Controls include **Live Motion (LIVE BG)** toggle, **Playback Speed** (`0.25×`–`2.00×`), **Auto-Pause When Backgrounded**, Position X/Y, Zoom, Blur, and Readability Dim Scrim.
 
-The mobile runtime can run in a desktop browser against a Vite dev middleware that emulates the
-native proxy (audio streaming, HLS assembly, `/api/fetch` relay, SSE-based resolution):
-
-```bash
-npm install
-npm run dev:mobile        # Vite on http://127.0.0.1:5173
-# open http://127.0.0.1:5173/?mobile=1 in Edge/Chrome
-npm run test:mobile       # headless Playwright smoke test (search, playback, navigation)
-npm run icons:android     # regenerate launcher icons + splash screens from the brand mark
-```
-
-`?mobile=1` (sticky per tab) forces the mobile shell in a browser; the native app detects the
-Capacitor bridge automatically.
-
-## Building the APK
+## Building the Rust Core & APK
 
 Prerequisites:
+- Rust stable (`rustup`) with Android targets:
+  ```bash
+  rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  cargo install cargo-ndk --locked
+  ```
+- JDK 21, Android SDK (`platforms;android-37.0`, `build-tools;37.0.0`), and Android NDK (`ndk;28.2.13676358`)
 
-- JDK 21
-- Android SDK with `platforms;android-37.0` and `build-tools;37.0.0`
-  (Capacitor 9 targets API 37; these are currently in the SDK **canary channel**:
-  `sdkmanager --channel=3 --install "platforms;android-37.0" "build-tools;37.0.0"`).
-  If you only have API 36, set `compileSdkVersion = 36` in
-  `android/variables.gradle` and downgrade `androidx.core` in the same file to a 36-compatible
-  version.
-- `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) pointing at the SDK
-
+Build commands:
 ```bash
-export ANDROID_HOME=/path/to/Android/Sdk   # Windows: $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-npm run build:android
+npm install
+npm run build:rust:android   # compiles libspotimobai_core.so for arm64-v8a, armeabi-v7a, x86_64
+npm run build:android        # builds Rust core + React web bundle + Capacitor sync + debug APK
 # APK: apps/droid/android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r apps/droid/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release builds: open `apps/droid/android` in Android Studio and use *Generate Signed Bundle / APK*,
-or run `gradlew.bat assembleRelease` with your own signing config.
-
-## Android-specific notes
-
-- **Playback continues in the background** through a foreground `mediaPlayback` service; the
-  notification/lock screen/Bluetooth controls drive the WebView player. Android 13+ asks for the
-  notification permission on first launch.
-- **No yt-dlp** on Android: YouTube streams come from the InnerTube/HTML fast path, SoundCloud from
-  its public API, and Spotify links are mirrored via YouTube Music. If a track can only be played
-  through yt-dlp it will fail with a resolve error instead of falling back.
-- **Local music:** use **Search → Local PC → Choose Folder** to pick a folder with Android's system picker. The app scans MP3, FLAC, WAV and OGG files and streams them from the picked folder (title/artist/album/duration are read from tags; embedded cover art is not extracted).
-- **Audio controls:** the Now Playing screen has an **EQ** button (15-band equalizer, presets, Speed & FX, DSP presets) and a volume slider with mute. **Quick Jump** is available from the search button in the mobile header. Custom background upload works in **Settings → Appearance**.
-- Desktop-only settings (global hotkeys, tray, LAN remote, Windows mini player window, opening the
-  cache folder) are hidden on mobile; everything else (appearance, playback, sources, Spotify
-  credentials, cache, diagnostics, about) is shared with the desktop UI.
-- Cleartext HTTP is enabled for the loopback proxy and the WebView's local server; the app only
-  talks to `127.0.0.1`/`localhost` and public music APIs over HTTPS.
+Development in desktop browser (with full Live BG dev proxy parity):
+```bash
+npm run dev:mobile
+# open http://127.0.0.1:5173/?mobile=1
+```

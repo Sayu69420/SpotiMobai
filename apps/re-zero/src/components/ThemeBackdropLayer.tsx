@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { TexturePreset } from '@kaijin-re-zero/shared';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 
@@ -114,6 +114,13 @@ export const ThemeBackdropLayer: React.FC = () => {
   const customBackground = useUiStore((s) => s.customBackground);
   const customBackgroundDataUrl = useUiStore((s) => s.customBackgroundDataUrl);
   const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
+  const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [docHidden, setDocHidden] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
+  );
+  const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
 
   const dark = isDarkTheme(theme);
 
@@ -122,32 +129,143 @@ export const ThemeBackdropLayer: React.FC = () => {
     [texturePreset, textureIntensity, dark],
   );
 
-  const hasCustomImage = Boolean(customBackground.enabled && customBackgroundDataUrl);
+  const hasCustomMedia = Boolean(customBackground.enabled && customBackgroundDataUrl);
+  const isVideo =
+    customBackground.mediaType === 'video' ||
+    Boolean(customBackground.mimeType?.startsWith('video/')) ||
+    Boolean(customBackground.imageFileName && /\.(mp4|m4v|webm)$/i.test(customBackground.imageFileName));
+  const isAnimatedImage =
+    !isVideo &&
+    (customBackground.mimeType === 'image/gif' ||
+      customBackground.mimeType === 'image/webp' ||
+      Boolean(customBackground.imageFileName && /\.(gif|webp)$/i.test(customBackground.imageFileName)));
 
-  if (!hasCustomImage && !textureStyle) {
+  const liveEnabled = customBackground.liveEnabled ?? true;
+  const pauseWhenBackgrounded = customBackground.pauseWhenBackgrounded ?? true;
+  const playbackSpeed = Math.max(0.25, Math.min(2.0, customBackground.playbackSpeed ?? 1.0));
+  const shouldPlayLive =
+    hasCustomMedia &&
+    liveEnabled &&
+    !performanceMode &&
+    !isLowPowerMode &&
+    !(pauseWhenBackgrounded && docHidden);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibility = () => setDocHidden(document.visibilityState === 'hidden');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  // Keep <video> playback state and speed synced cleanly
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !isVideo || !hasCustomMedia) return;
+    try {
+      video.playbackRate = playbackSpeed;
+    } catch {
+      // ignore unsupported rate error before metadata loads
+    }
+    if (shouldPlayLive) {
+      void video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [isVideo, hasCustomMedia, shouldPlayLive, playbackSpeed, customBackgroundDataUrl]);
+
+  // Capture a static first-frame snapshot when pausing animated GIF/WebP
+  useEffect(() => {
+    if (!hasCustomMedia || !isAnimatedImage || shouldPlayLive || !customBackgroundDataUrl) {
+      setFrozenFrameUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const w = Math.min(1280, img.naturalWidth || 640);
+        const h = Math.min(1280, img.naturalHeight || 640);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          setFrozenFrameUrl(canvas.toDataURL('image/jpeg', 0.88));
+        }
+      } catch {
+        setFrozenFrameUrl(null);
+      }
+    };
+    img.src = customBackgroundDataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [hasCustomMedia, isAnimatedImage, shouldPlayLive, customBackgroundDataUrl]);
+
+  if (!hasCustomMedia && !textureStyle) {
     return null;
   }
+
+  const mediaStyle: React.CSSProperties = {
+    objectPosition: `${customBackground.positionX}% ${customBackground.positionY}%`,
+    transform: `scale(${(customBackground.zoom / 100).toFixed(2)}) translateZ(0)`,
+    filter:
+      !performanceMode && customBackground.blurPx > 0
+        ? `blur(${customBackground.blurPx}px)`
+        : undefined,
+  };
 
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none"
     >
-      {/* Custom uploaded background image */}
-      {hasCustomImage && customBackgroundDataUrl && (
+      {/* Live Video or Custom Image/GIF/WebP Background */}
+      {hasCustomMedia && customBackgroundDataUrl && (
         <>
-          <div
-            className="absolute inset-0 bg-cover bg-no-repeat transition-[filter,transform] duration-300 ease-out"
-            style={{
-              backgroundImage: `url("${customBackgroundDataUrl}")`,
-              backgroundPosition: `${customBackground.positionX}% ${customBackground.positionY}%`,
-              transform: `scale(${(customBackground.zoom / 100).toFixed(2)})`,
-              filter:
-                !performanceMode && customBackground.blurPx > 0
-                  ? `blur(${customBackground.blurPx}px)`
-                  : undefined,
-            }}
-          />
+          {isVideo ? (
+            <video
+              ref={videoRef}
+              key={customBackgroundDataUrl}
+              src={customBackgroundDataUrl}
+              autoPlay={shouldPlayLive}
+              loop
+              muted
+              playsInline
+              disablePictureInPicture
+              disableRemotePlayback
+              crossOrigin="anonymous"
+              preload="auto"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                try {
+                  v.playbackRate = playbackSpeed;
+                } catch {
+                  // ignore
+                }
+                if (shouldPlayLive) {
+                  void v.play().catch(() => undefined);
+                } else {
+                  v.pause();
+                }
+              }}
+              className="absolute inset-0 h-full w-full object-cover transition-[filter,transform] duration-300 ease-out"
+              style={mediaStyle}
+            />
+          ) : (
+            <img
+              src={!shouldPlayLive && frozenFrameUrl ? frozenFrameUrl : customBackgroundDataUrl}
+              alt=""
+              crossOrigin="anonymous"
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover transition-[filter,transform] duration-300 ease-out"
+              style={mediaStyle}
+            />
+          )}
+
           {/* Contrast-preserving dim scrim */}
           <div
             className="absolute inset-0 transition-opacity duration-200"

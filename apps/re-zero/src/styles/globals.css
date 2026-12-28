@@ -906,9 +906,14 @@ html.rz-mobile .rz-settings-scroll {
 
 /* Track rows on touch devices: keep row actions visible (no hover) */
 html.rz-mobile .rz-track-row button.opacity-0 {
-  opacity: 0.6 !important;
+  opacity: 0.65 !important;
 }
 
-html.rz-mobile .rz-track-row button[title="Play Next"] {
+html.rz-mobile .rz-track-row .rz-offline-dl-btn {
+  opacity: 0.88 !important;
+}
+
+html.rz-mobile .rz-track-row button[title="Play Next"],
+html.rz-mobile .rz-track-row button[title="Add to Queue"] {
   display: none !important;
 }
