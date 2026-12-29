@@ -2,6 +2,26 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [3.0.0] - 2026-12-29
+
+### Native Rust Firebase Accounts & Offline-First Cloud Sync (`spotibai-sync`)
+- **100% Native Rust Firebase Client (Zero JS SDK):** Added `spotibai-sync` using the official Firebase Auth REST & Cloud Firestore REST v1 APIs over the pooled `reqwest` HTTP/2 client — zero `firebase` npm packages in WebView2, keeping sync active even while minimized and `TrySuspend()`ed.
+- **Auth & Google Sign-In:** Email/Password Register, Sign In, Password Reset, Email Verification, Delete Account, and optional Desktop Google OAuth2 PKCE loopback sign-in, backed by a Windows DPAPI-encrypted refresh token vault (`<userData>/auth/<profile_id>.vault`, `CRYPTPROTECT_UI_FORBIDDEN`).
+- **Offline-First SQLite Migration v4 (`004_cloud_sync_accounts`):** Reversible migration extending `profiles` with cloud account columns and unique partial `firebase_uid` index plus `sync_state` and `sync_tombstones` (22 tables total, automatic WAL checkpoint & pre-migration backup; `save_preferences_quiet` prevents pull re-dirty loops).
+- **Delta Sync & Hardened Rules:** Batched monthly history buckets, `> 1500`-track sharded playlist sync/reassembly, preference & allowlisted Discord RPC sync (excluding machine-local fields and client secrets), and hardened `firebase/firestore.rules` (default-deny, strict owner checks, `hasOnly` allowlists, immutability, size caps; verified on the Auth + Firestore Emulator suite).
+- **Glass Auth & Account UI:** Added frosted-glass `AuthModal` (Sign In / Create Account / Reset Password / Google PKCE / first-link merge prompt), cloud badges in Profile Picker & Quick Switcher, and **Settings → Account & Cloud Sync**.
+
+### Live Backgrounds (Animated GIF & MP4)
+- **Safe Media Import & WCAG AA Auto Color Sync:** Expanded Custom Background uploads to support animated `.gif` (`<= 25 MiB`) and looping `.mp4` (`<= 80 MiB`, H.264/AVC recommended) alongside static images, with magic-byte validation, Frame-0 static WebP poster baking, and deterministic k-means WCAG AA palette extraction.
+- **Streaming HTTP `206 Partial Content` Protocol:** Updated `spotibai://` (`/background/...`) to stream media with `HEAD`, `200`, `206 Partial Content` (`<= 2 MiB` bounded chunks, mid-file and suffix ranges), and `416 Range Not Satisfiable`.
+- **Zero-GPU Background Freeze & Controls:** Automatically pauses `<video>` (releasing DXVA/VRAM cleanly on unmount) and swaps animated GIFs to the pre-baked static WebP poster when unfocused, minimized, reduced-motion, or in Efficiency Mode. Added `LIVE · MP4` / `LIVE · GIF` preview pill, **Pause live background when unfocused / gaming** toggle, and **Video Speed** slider (`0.25×–2.0×`).
+
+### Playback Resilience & Suspend Working-Set Tuning
+- **YouTube Range Probe & Mid-Stream Recovery:** Added a 1-byte EOF HTTP Range probe to detect YouTube HTTP `403`/`410` and `1 MiB` A/B caps (`fexp=52227522`) before caching or handing to `symphonia`, with poisoned `visitor_data` recovery and automatic mid-stream URL refresh.
+- **Post-`TrySuspend` Trim Timing Fix:** Deferred `trim_process_tree_working_set()` into a `250 ms` delayed task inside the `TrySuspend` completion callback (only when `is_successful == true`), cutting hidden/suspended Private WS from `93.96 MB` → **`39.0 MB`** (`rust-host 1.15 MB`, `gpu-process 2.83 MB`, **`0%` GPU**), with **`388.8 ms` p50** cold startup (`12 ms` engine) and **`75.9 MB`** visible idle Private WS.
+
+---
+
 ## [2.2.1] - 2026-12-26
 
 ### Real-World RAM & GPU Optimization Pass

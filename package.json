@@ -1,6 +1,6 @@
 {
   "name": "kaijin-re-zero",
-  "version": "2.2.1",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "Spotibai — Standalone Windows desktop music player (Tauri v2 + 100% Native Rust)",

@@ -5,7 +5,7 @@
 ---
 
 ## Key Features
-- **Instant Startup & Ultra-Light Footprint:** Pure Rust host (`~21.8 MB` portable `.exe`) + shared Windows WebView2 shell — cold-starting in **~372 ms p50** (engine boot **~14 ms**), **~82 MB** visible idle / **~3.5–18 MB** occluded or minimized with `ICoreWebView2_3::TrySuspend()`, **~146 MB** active with 83 covers + 48 kHz audio, **0.01%** idle CPU, and **0%** idle/background GPU.
+- **Instant Startup & Ultra-Light Footprint:** Pure Rust host (`~22.95 MB` portable `.exe`) + shared Windows WebView2 shell — cold-starting in **~389 ms p50** (engine boot **~12 ms**), **~75.9 MB** visible idle Private WS / **~39 MB** hidden/suspended with `ICoreWebView2_3::TrySuspend()`, **0.02%** idle CPU, and **0%** idle/background GPU.
 - **Native Rust Discord Rich Presence:** Built-in Windows named-pipe IPC (`\\.\pipe\discord-ipc-0..9`) enabled out of the box with live `Listening to Spotibai` progress bar, album art + Spotibai corner badge, optional source link button, `< 1 MB` RAM / `0.0%` idle CPU, and a live preview card in **Settings → Integrations → Discord Rich Presence**.
 - **Native 48 kHz Dual-Deck WASAPI Audio & Zero-Alloc SIMD DSP:** Direct `symphonia` decoding, gapless / `0–12 s` equal-power crossfade dual-deck playback, lock-free SPSC ring buffers (`0` heap allocations on the RT callback), AVX2+FMA / SSE4.2 15-band EQ with 16 audiophile presets, Hermite pitch/speed FX, partitioned FFT room reverb, LUFS loudness normalization, `-1 dBTP` soft-knee limiter, and live WASAPI device recovery.
 - **Multi-Source Search & Direct URL Playback (YT Music, Spotify, SoundCloud & Local PC):** Native Rust InnerTube client, SoundCloud v2 + parallel HLS fMP4 assembler, zero-config `open.spotify.com` URL mirroring (plus optional local OAuth credentials for keyword search & exact ISRCs), local lossless library scanning (`.flac`/`.wav`/`.mp3`/`.ogg`), and optional SHA-256 verified `yt-dlp.exe` failover with Win32 Job Object zero-zombie cleanup.
@@ -27,7 +27,7 @@ Tauri v2 WebView2 Shell (React 19 + Tailwind v4 + Framer Motion + Zustand)
         └── Typed Tauri IPC / Channels -> Native Rust Host (src-tauri/)
               ├── spotibai-audio        # 48 kHz dual-deck WASAPI + zero-alloc AVX2/SSE4.2 DSP
               ├── spotibai-sources      # InnerTube, SoundCloud HLS, Spotify mirror, yt-dlp, cache, lyrics, LAN remote
-              ├── spotibai-db           # Bundled rusqlite (WAL, 15 tables, migrations 001–003)
+              ├── spotibai-db           # Bundled rusqlite (WAL, 22 tables, migrations 001–004)
               ├── spotibai-platform-win # Win32 SMTC, DWM Acrylic/Mica, PowerController, Tray, Hotkeys, Job Objects
               └── spotibai-core         # Shared domain types, state machine, EQ presets, palette extractor
 ```
@@ -104,7 +104,7 @@ To enable **"Continue with Google"** sign-in (or point Spotibai at your own Fire
 ```text
 ├── crates/
 │   ├── spotibai-core/          # Shared serde types, state machine, DSP math, EQ presets, palette extractor
-│   ├── spotibai-db/            # rusqlite bundled DB (15 tables, reversible migrations 001–003)
+│   ├── spotibai-db/            # rusqlite bundled DB (22 tables, reversible migrations 001–004)
 │   ├── spotibai-sources/       # InnerTube, SoundCloud v2/HLS, Spotify mirror, yt-dlp, cache, lyrics, LAN remote
 │   ├── spotibai-audio/         # Native 48 kHz dual-deck WASAPI audio & SIMD DSP engine
 │   ├── spotibai-platform-win/  # Win32 DWM, SMTC, DPAPI vault, PowerController, Tray, Hotkeys, Job Objects
