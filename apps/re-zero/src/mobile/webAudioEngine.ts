@@ -15,11 +15,11 @@ import {
   generateRoomImpulseResponse,
   semitonesToSpeed,
   volumeToPerceptualGain,
-} from '@/lib/audioDsp';
+} from '../lib/audioDsp';
 import {
   PITCH_SHIFTER_WORKLET_CODE,
   PITCH_SHIFTER_WORKLET_NAME,
-} from '@/lib/pitchShifterWorklet';
+} from '../lib/pitchShifterWorklet';
 
 export interface SpeedFxEngineState {
   speed: number;

@@ -155,11 +155,21 @@ pub fn audio_get_telemetry(state: State<'_, AppState>) -> AudioTelemetryFrame {
 }
 
 /// Phase 2.1 optimized telemetry stream:
-/// - **30 Hz** (`33 ms`) ONLY while main window is visible, focused, not suspended, and playing.
-/// - **0 Hz** while minimized, unfocused, suspended, or paused (zero wasted IPC/CPU/GPU paints).
+/// - Bound strictly to the `"main"` WebView so `"splash"` / `"mini"` can never hijack or kill telemetry.
+/// - **30 Hz** (`33 ms`) while main window is visible, focused, not suspended, and playing.
+/// - **4 Hz** (`250 ms`) while visible and playing on a second monitor / unfocused split screen.
+/// - **0 Hz** while minimized, hidden, suspended, or paused (plus a single sync frame on wake).
 #[tauri::command]
-pub fn audio_subscribe_telemetry(state: State<'_, AppState>, on_event: Channel<AudioTelemetryFrame>) {
-    *state.telemetry_channel.lock() = Some(on_event);
+pub fn audio_subscribe_telemetry(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    on_event: Channel<AudioTelemetryFrame>,
+) {
+    if window.label() != "main" {
+        return;
+    }
+    let channel_gen = state.telemetry_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    *state.telemetry_channel.lock() = Some((channel_gen, on_event));
     let st = state.inner().clone();
     static STREAM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STREAM_RUNNING.swap(true, Ordering::SeqCst) {
@@ -167,9 +177,11 @@ pub fn audio_subscribe_telemetry(state: State<'_, AppState>, on_event: Channel<A
     }
     st.runtime_handle.spawn(async move {
         let mut last_playing = false;
+        let mut last_sent_gen = 0u64;
+        let mut was_hidden_or_suspended = false;
         loop {
             let chan_opt = st.telemetry_channel.lock().clone();
-            let Some(chan) = chan_opt else {
+            let Some((chan_gen, chan)) = chan_opt else {
                 STREAM_RUNNING.store(false, Ordering::SeqCst);
                 break;
             };
@@ -178,15 +190,25 @@ pub fn audio_subscribe_telemetry(state: State<'_, AppState>, on_event: Channel<A
             let suspended = st.main_suspended.load(Ordering::Relaxed);
             let frame = st.audio.telemetry_frame();
             let is_playing = frame.status == "playing";
-            let should_send = visible && focused && !suspended && (is_playing || last_playing);
+            let awake = visible && !suspended;
+            let woke_up = awake && (was_hidden_or_suspended || chan_gen != last_sent_gen);
+            was_hidden_or_suspended = !awake;
+
+            let should_send = awake && (is_playing || last_playing || woke_up);
             if should_send {
                 last_playing = is_playing;
+                last_sent_gen = chan_gen;
                 if chan.send(frame).is_err() {
-                    *st.telemetry_channel.lock() = None;
-                    STREAM_RUNNING.store(false, Ordering::SeqCst);
-                    break;
+                    let mut slot = st.telemetry_channel.lock();
+                    if slot.as_ref().is_some_and(|(g, _)| *g == chan_gen) {
+                        *slot = None;
+                        STREAM_RUNNING.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                    continue;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(33)).await;
+                let sleep_ms = if focused && is_playing { 33 } else { 250 };
+                tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
             } else {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }

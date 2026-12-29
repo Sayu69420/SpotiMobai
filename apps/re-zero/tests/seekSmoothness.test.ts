@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { LocalAudioEngine } from '../src/lib/localAudioEngine.ts';
+import { isMainDesktopSurface, LocalAudioEngine } from '../src/lib/localAudioEngine.ts';
 import {
   createInitialMachineState,
   transitionPlayerMachine,
@@ -225,6 +225,42 @@ describe('LocalAudioEngine seek smoothness & buffering debounce', () => {
     } finally {
       engine.destroy();
       (globalThis as unknown as { Audio: unknown }).Audio = origAudio;
+    }
+  });
+
+  it('identifies main vs splash/mini desktop surfaces so subwindows never hijack telemetry', () => {
+    const origWindow = (globalThis as unknown as { window?: unknown }).window;
+    try {
+      // Node (no window) defaults to true
+      assert.equal(isMainDesktopSurface(), true);
+
+      (globalThis as unknown as { window: unknown }).window = {
+        location: { search: '' },
+        __SPOTIBAI_SURFACE__: 'main',
+      };
+      assert.equal(isMainDesktopSurface(), true);
+
+      (globalThis as unknown as { window: unknown }).window = {
+        location: { search: '?mode=splash&theme=glass-dark' },
+      };
+      assert.equal(isMainDesktopSurface(), false);
+
+      (globalThis as unknown as { window: unknown }).window = {
+        location: { search: '?mode=mini&theme=glass-dark' },
+      };
+      assert.equal(isMainDesktopSurface(), false);
+
+      (globalThis as unknown as { window: unknown }).window = {
+        location: { search: '' },
+        __SPOTIBAI_SURFACE__: 'splash',
+      };
+      assert.equal(isMainDesktopSurface(), false);
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window;
+      } else {
+        (globalThis as unknown as { window: unknown }).window = origWindow;
+      }
     }
   });
 });

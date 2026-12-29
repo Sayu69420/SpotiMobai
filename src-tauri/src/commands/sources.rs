@@ -298,12 +298,60 @@ pub async fn cache_download_track(
             .await
             .map_err(|e| e.to_string())?,
     };
-    let entry = state
-        .sources
-        .media_cache
-        .download_audio_now(&cache_key, &stream, track)
+    let entry = if stream.is_hls {
+        let assembled = state
+            .sources
+            .hls
+            .assemble_with_meta(&stream.url)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (ext, mime_type) = if assembled.has_init_map {
+            ("m4a", "audio/mp4")
+        } else if stream.mime_type.contains("mpeg") {
+            ("mp3", "audio/mpeg")
+        } else if stream.mime_type.contains("ogg") {
+            ("ogg", "audio/ogg")
+        } else {
+            ("m4a", "audio/mp4")
+        };
+        let bytes = match &assembled.asset {
+            spotibai_sources::AssembledHlsAsset::Memory(b) => b.to_vec(),
+            spotibai_sources::AssembledHlsAsset::TempFile(path) => {
+                tokio::fs::read(path).await.map_err(|e| e.to_string())?
+            }
+        };
+        let st = state.inner().clone();
+        let ck = cache_key.clone();
+        let codec = stream.codec.clone();
+        let tr = track.clone();
+        tokio::task::spawn_blocking(move || {
+            st.sources.media_cache.put_audio_buffer(
+                &ck,
+                &bytes,
+                ext,
+                mime_type,
+                Some(&codec),
+                Some(tr),
+            )?;
+            Ok::<_, spotibai_sources::SourceError>(
+                st.sources
+                    .media_cache
+                    .list_cached_tracks()
+                    .into_iter()
+                    .find(|e| e.cache_key == ck),
+            )
+        })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+    } else {
+        state
+            .sources
+            .media_cache
+            .download_audio_now(&cache_key, &stream, track)
+            .await
+            .map_err(|e| e.to_string())?
+    };
     Ok(serde_json::json!({
         "ok": entry.is_some(),
         "alreadyCached": false,

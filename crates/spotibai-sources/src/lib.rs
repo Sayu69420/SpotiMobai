@@ -20,7 +20,7 @@ pub use artist_profile::ArtistProfileService;
 pub use diagnostics::DiagnosticsService;
 pub use discovery::DiscoveryService;
 pub use error::{SourceError, SourceResult};
-pub use hls_assembler::{AssembledHlsAsset, HlsAssembler};
+pub use hls_assembler::{neutralize_top_level_sidx, AssembledHls, AssembledHlsAsset, HlsAssembler};
 pub use job_object::KillOnCloseJob;
 pub use lan_remote::LanRemoteService;
 pub use local_music::LocalMusicService;

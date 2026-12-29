@@ -138,6 +138,19 @@ export async function resolveAvailableOutputDevice(
 
 const SEEK_BUFFER_DEBOUNCE_MS = 180;
 
+export function isMainDesktopSurface(): boolean {
+  if (typeof window === 'undefined') return true;
+  const surface = (window as unknown as { __SPOTIBAI_SURFACE__?: string }).__SPOTIBAI_SURFACE__;
+  if (surface === 'splash' || surface === 'mini') return false;
+  try {
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    if (mode === 'splash' || mode === 'mini') return false;
+  } catch {
+    // ignore URL parsing errors
+  }
+  return true;
+}
+
 function extractTrackFromUrl(streamUrl: string, fallbackKey?: string): Track | null {
   const desc = decodeTrackDescriptorUrl(streamUrl);
   if (desc?.track) return desc.track;
@@ -205,9 +218,30 @@ export class LocalAudioEngine {
   private pendingRestorePosMs: number | null = null;
 
   constructor() {
-    if (isTauriRuntime()) {
+    if (isTauriRuntime() && isMainDesktopSurface()) {
       this.initNativeTelemetry();
     }
+  }
+
+  refreshTelemetryNow(): void {
+    if (!isTauriRuntime() || !isMainDesktopSurface()) return;
+    this.initNativeTelemetry();
+    void invoke<AudioTelemetryFrame>('audio_get_telemetry')
+      .then((frame) => {
+        if (!frame) return;
+        if (Number.isFinite(frame.positionMs)) {
+          this.positionMs = frame.positionMs;
+        }
+        if (Number.isFinite(frame.durationMs) && frame.durationMs > 0) {
+          this.durationMs = frame.durationMs;
+        }
+        this.amplitude = Number.isFinite(frame.amplitude) ? frame.amplitude : 0;
+        if (frame.sessionId > 0) {
+          this.sessionId = frame.sessionId;
+        }
+        this.notifyPositionListeners(this.positionMs, this.durationMs, true);
+      })
+      .catch(() => undefined);
   }
 
   private initNativeTelemetry(): void {
@@ -437,10 +471,12 @@ export class LocalAudioEngine {
     this.activeTrackKey = options.trackKey ?? null;
     this.positionMs = 0;
     if (isTauriRuntime()) {
+      if (isMainDesktopSurface()) {
+        this.initNativeTelemetry();
+      }
       const track = extractTrackFromUrl(streamUrl, options.trackKey);
       if (!track) {
-        this.callbacks.onError?.('Invalid track descriptor');
-        return;
+        throw new Error('Invalid track descriptor');
       }
       this.callbacks.onStateHint?.('loading');
       try {
@@ -455,7 +491,8 @@ export class LocalAudioEngine {
         this.callbacks.onBufferingChange?.(false);
         this.callbacks.onStateHint?.('playing');
       } catch (err) {
-        this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
+        this.callbacks.onBufferingChange?.(false);
+        throw err;
       }
       return;
     }

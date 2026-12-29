@@ -451,3 +451,60 @@ pub fn spawn_decoder(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source_reader::ArcBytesSource;
+    use rtrb::RingBuffer;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn decodes_multi_segment_fmp4_when_sample_env_set() {
+        let Ok(path) = std::env::var("SPOTIBAI_TEST_FMP4") else {
+            return;
+        };
+        let mut bytes = std::fs::read(&path).expect("read SPOTIBAI_TEST_FMP4");
+        // Neutralize top-level sidx atoms in-place (simulating HlsAssembler)
+        spotibai_sources::neutralize_top_level_sidx(&mut bytes);
+
+        let (prod, mut cons) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
+        let src = Box::new(ArcBytesSource::new(Arc::from(bytes)));
+        let (mut handle, info) = spawn_decoder(src, Some("audio/mp4"), Some("m4a"), 0, prod)
+            .expect("probe and spawn fMP4 decoder");
+
+        // Neutralized sidx must NOT report single-segment 10s duration
+        assert_eq!(info.duration_ms, 0, "expected neutralized sidx duration_ms=0, got {}", info.duration_ms);
+        assert_eq!(info.codec, "aac");
+
+        let mut total_samples = 0usize;
+        let mut max_abs = 0.0f32;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut tmp = vec![0.0f32; 4096];
+        while Instant::now() < deadline {
+            let (slice, _) = cons.pop_partial_slice(&mut tmp);
+            if !slice.is_empty() {
+                total_samples += slice.len();
+                for s in slice.iter() {
+                    let a = s.abs();
+                    if a > max_abs {
+                        max_abs = a;
+                    }
+                }
+            } else if handle.control.eof.load(Ordering::Acquire) {
+                break;
+            } else {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(!handle.control.failed.load(Ordering::Acquire), "decoder reported fatal error");
+        // 2 segments * ~10s * 48000 Hz * 2 ch ≈ 1,920,000 samples (assert > 1,000,000 so both moofs decoded)
+        assert!(
+            total_samples > 1_000_000,
+            "expected > 1,000,000 stereo PCM samples across both moof segments, got {total_samples}"
+        );
+        assert!(max_abs > 0.01, "expected non-silent decoded audio, max_abs={max_abs}");
+        handle.cancel();
+    }
+}

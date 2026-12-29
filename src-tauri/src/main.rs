@@ -200,6 +200,7 @@ fn main() {
         efficiency_state: Arc::new(RwLock::new(initial_eff)),
         mini_state: Arc::new(Mutex::new(None)),
         telemetry_channel: Arc::new(Mutex::new(None)),
+        telemetry_gen: Arc::new(AtomicU64::new(0)),
         is_mini_mode: Arc::new(AtomicBool::new(false)),
         window_visible: Arc::new(AtomicBool::new(true)),
         window_focused: Arc::new(AtomicBool::new(true)),

@@ -28,6 +28,7 @@ struct OpenedMediaSource {
     source: Box<dyn symphonia::core::io::MediaSource>,
     mime_hint: Option<String>,
     ext_hint: Option<String>,
+    duration_override_ms: Option<u64>,
     loudness_db: Option<f64>,
     codec_label: String,
     from_disk_cache: bool,
@@ -169,6 +170,7 @@ struct CoordinatorInner {
     deck_b: Option<DeckDecoderHandle>,
     active_track_key: Option<String>,
     standby_track_key: Option<String>,
+    standby_track: Option<Track>,
     standby_autoplay_track: Option<Track>,
     active_codec: Option<String>,
     active_sample_rate: u32,
@@ -191,6 +193,7 @@ impl PlaybackCoordinator {
             deck_b: None,
             active_track_key: None,
             standby_track_key: None,
+            standby_track: None,
             standby_autoplay_track: None,
             active_codec: None,
             active_sample_rate: CANONICAL_SAMPLE_RATE,
@@ -534,7 +537,11 @@ impl PlaybackCoordinator {
         self.shared.ended_signal.store(false, Ordering::Release);
         self.shared.ended_latched.store(false, Ordering::Release);
         self.shared.prebuffer_signal.store(false, Ordering::Release);
-        self.inner.lock().standby_autoplay_track = None;
+        {
+            let mut g = self.inner.lock();
+            g.standby_track = None;
+            g.standby_autoplay_track = None;
+        }
 
         let (handle, info, effective_codec_label, effective_resolved_loudness, final_consumer) =
             self.open_and_spawn_decoder(&track, start_pos_ms, Some(sid)).await?;
@@ -625,6 +632,7 @@ impl PlaybackCoordinator {
             let prev = g.deck_b.take();
             g.deck_b = Some(handle);
             g.standby_track_key = Some(track_key);
+            g.standby_track = Some(track);
             prev
         };
         if let Some(mut b) = old_b { b.cancel_async().await; }
@@ -681,7 +689,18 @@ impl PlaybackCoordinator {
         )
         .await
         {
-            Ok((handle, info)) => {
+            Ok((handle, mut info)) => {
+                let effective_dur = opened
+                    .duration_override_ms
+                    .filter(|&d| d > 0)
+                    .or_else(|| (info.duration_ms > 0).then_some(info.duration_ms))
+                    .or_else(|| {
+                        let td = track.duration_ms.round().max(0.0) as u64;
+                        (td > 0).then_some(td)
+                    })
+                    .unwrap_or(0);
+                info.duration_ms = effective_dur;
+                handle.control.duration_ms.store(effective_dur, Ordering::Relaxed);
                 if let Some(bg_stream) = opened.bg_cache_stream {
                     self.sources.media_cache.cache_audio_in_background(
                         cache_key.to_string(),
@@ -802,6 +821,7 @@ impl PlaybackCoordinator {
                         source: Box::new(ArcBytesSource::new(bytes)),
                         mime_hint: Some(mime),
                         ext_hint: Some(ext),
+                        duration_override_ms: None,
                         loudness_db: track.loudness_db,
                         codec_label: codec.unwrap_or_else(|| "opus".into()),
                         from_disk_cache: true,
@@ -820,6 +840,7 @@ impl PlaybackCoordinator {
                             source: Box::new(src),
                             mime_hint: Some(mime),
                             ext_hint: Some(ext.clone()),
+                            duration_override_ms: None,
                             loudness_db: track.loudness_db,
                             codec_label: codec.unwrap_or(ext),
                             from_disk_cache: true,
@@ -848,6 +869,7 @@ impl PlaybackCoordinator {
                 source: Box::new(src),
                 mime_hint: Some(stream.mime_type),
                 ext_hint: Some(ext),
+                duration_override_ms: None,
                 loudness_db: stream.loudness_db,
                 codec_label: stream.codec,
                 from_disk_cache: false,
@@ -857,7 +879,8 @@ impl PlaybackCoordinator {
             });
         }
         if stream.is_hls {
-            let asset = Arc::new(self.sources.hls.assemble(&stream.url).await?);
+            let assembled = self.sources.hls.assemble_with_meta(&stream.url).await?;
+            let asset = Arc::new(assembled.asset);
             let source: Box<dyn symphonia::core::io::MediaSource> = match asset.as_ref() {
                 spotibai_sources::AssembledHlsAsset::Memory(bytes) => {
                     Box::new(ArcBytesSource::new(bytes.clone()))
@@ -866,10 +889,21 @@ impl PlaybackCoordinator {
                     Box::new(OwnedTempFileSource::open(path, asset.clone())?)
                 }
             };
+            let mime_hint = if assembled.has_init_map {
+                "audio/mp4".to_string()
+            } else {
+                stream.mime_type.clone()
+            };
+            let ext_hint = if assembled.has_init_map {
+                "m4a".to_string()
+            } else {
+                mime_to_ext(&stream.mime_type).to_string()
+            };
             return Ok(OpenedMediaSource {
                 source,
-                mime_hint: Some("audio/mp4".into()),
-                ext_hint: Some("m4a".into()),
+                mime_hint: Some(mime_hint),
+                ext_hint: Some(ext_hint),
+                duration_override_ms: assembled.duration_ms,
                 loudness_db: stream.loudness_db,
                 codec_label: stream.codec,
                 from_disk_cache: false,
@@ -915,6 +949,7 @@ impl PlaybackCoordinator {
             source: Box::new(src),
             mime_hint: Some(stream.mime_type),
             ext_hint: Some(ext),
+            duration_override_ms: None,
             loudness_db: stream.loudness_db,
             codec_label: stream.codec,
             from_disk_cache: false,
@@ -974,6 +1009,7 @@ impl PlaybackCoordinator {
             g.session_id += 1;
             g.active_track_key = None;
             g.standby_track_key = None;
+            g.standby_track = None;
             g.standby_autoplay_track = None;
             g.paused_at = Some(Instant::now());
             g.machine = spotibai_core::transition_player_machine(&g.machine, PlayerMachineEvent::Stop);
@@ -1213,8 +1249,9 @@ impl PlaybackCoordinator {
                         g.queue_state.upcoming = order;
                         first
                     } else {
-                        g.standby_autoplay_track.take()
+                        g.standby_autoplay_track.take().or_else(|| g.standby_track.take())
                     };
+                    g.standby_track = None;
                     if let Some(t) = next_opt {
                         if g.player_state.loop_mode != spotibai_core::LoopMode::Track
                             && g.player_state.loop_mode != spotibai_core::LoopMode::Queue

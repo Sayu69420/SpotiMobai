@@ -550,7 +550,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         loudnessDb,
         resolveRetryUrl: makeRetryUrlResolver(withId),
       });
-      if (sessionId !== localSessionId) return;
+      if (sessionId !== localSessionId || get().machine.status === 'error') return;
       dispatchMachine({ type: 'PLAYING', sessionId }, undefined, undefined, true);
     } catch (err) {
       if (sessionId !== localSessionId) return;
@@ -1242,6 +1242,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         pendingPastelTrack = undefined;
         refreshPastelForTrack(deferred);
       }
+      localAudioEngine.refreshTelemetryNow?.();
       const { isScrubbing, player } = get();
       if (isScrubbing) return;
       const pos = localAudioEngine.getPositionMs();
