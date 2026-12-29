@@ -151,6 +151,7 @@ pub async fn profiles_update(
         let mut profiles = repo.list().map_err(|e| e.to_string())?;
         hydrate_profiles_avatars(&mut profiles, &st.paths);
         let active_id = repo.get_active_profile_id();
+        st.cloud_sync.notify_local_change("profile");
         Ok(serde_json::json!({ "profile": profile, "profiles": profiles, "activeProfileId": active_id }))
     })
     .await
@@ -186,6 +187,7 @@ pub async fn profiles_delete(
             && !state.efficiency_state.read().active;
         state.apply_material_now(&app, preferences.theme, use_glass);
     }
+    state.cloud_sync.on_profile_switched();
     Ok(serde_json::json!({
         "deleted": deleted,
         "deletedWasActive": deleted_was_active,
@@ -223,6 +225,7 @@ pub async fn profiles_switch(
         && !preferences.performance_mode
         && !state.efficiency_state.read().active;
     state.apply_material_now(&app, preferences.theme, use_glass);
+    state.cloud_sync.on_profile_switched();
     Ok(serde_json::json!({
         "profile": profile,
         "profiles": profiles,

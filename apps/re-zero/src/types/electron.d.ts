@@ -1,9 +1,14 @@
 import type {
   AudioEngineStatus,
+  CloudAccountStatus,
+  CloudAuthLinkMode,
+  CloudSyncOptions,
   CreateProfileRequest,
+  CustomBackgroundMediaKind,
   DesktopPreferences,
   DiscordRpcStatus,
   EfficiencyMode,
+  ExtractedPalette,
   HotkeysConfig,
   Profile,
   SearchFilterSource,
@@ -208,10 +213,30 @@ export interface ReZeroElectronApi {
       error?: string;
       fileName?: string;
       dataUrl?: string;
+      mediaUrl?: string;
+      mediaKind?: CustomBackgroundMediaKind;
+      posterFileName?: string | null;
+      posterUrl?: string | null;
+      bakedPosterUrl?: string | null;
+      extractedPalette?: ExtractedPalette | null;
       width?: number;
       height?: number;
     }>;
     readDataUrl: (fileName: string) => Promise<string | null>;
+    savePosterAndPalette?: (
+      baseFileName: string,
+      posterDataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<{
+      ok: boolean;
+      error?: string;
+      posterFileName?: string | null;
+      posterUrl?: string | null;
+      bakedPosterUrl?: string | null;
+      extractedPalette?: ExtractedPalette | null;
+    }>;
     saveBaked?: (
       baseFileName: string,
       dataUrl: string,
@@ -265,6 +290,56 @@ export interface ReZeroElectronApi {
   discordRpc?: {
     getStatus: () => Promise<DiscordRpcStatus>;
     onStatusChange: (cb: (status: DiscordRpcStatus) => void) => () => void;
+  };
+  cloud?: {
+    getStatus: () => Promise<CloudAccountStatus>;
+    registerEmail: (
+      email: string,
+      password: string,
+      displayName: string,
+      linkMode?: CloudAuthLinkMode,
+    ) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    loginEmail: (
+      email: string,
+      password: string,
+      linkMode?: CloudAuthLinkMode,
+    ) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    loginGoogle: (linkMode?: CloudAuthLinkMode) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    cancelOAuth: () => Promise<boolean>;
+    sendPasswordReset: (email: string) => Promise<boolean>;
+    sendVerification: () => Promise<boolean>;
+    logout: () => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    deleteAccount: () => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    syncNow: () => Promise<CloudAccountStatus>;
+    setSyncOptions: (options: CloudSyncOptions) => Promise<CloudAccountStatus>;
+    linkCurrentProfile: () => Promise<CloudAccountStatus>;
+    onStatusChange: (cb: (status: CloudAccountStatus) => void) => () => void;
+    onPulled: (cb: (kinds: string[]) => void) => () => void;
   };
   pickMusicFolder: () => Promise<string | null>;
   getDefaultMusicDir: () => Promise<string>;

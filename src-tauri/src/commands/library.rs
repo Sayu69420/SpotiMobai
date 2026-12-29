@@ -132,6 +132,7 @@ pub async fn history_commit(
     if counted {
         emit_library_update(&app, "history");
     }
+    state.cloud_sync.notify_local_change("history");
     Ok(serde_json::json!({ "ok": true }))
 }
 
@@ -145,6 +146,7 @@ pub async fn history_clear(app: AppHandle, state: State<'_, AppState>) -> Result
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "history");
+    state.cloud_sync.notify_local_change("history");
     Ok(serde_json::json!({ "cleared": true, "deletedCount": deleted }))
 }
 
@@ -189,6 +191,7 @@ pub async fn favorites_toggle(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "favorites");
+    state.cloud_sync.notify_local_change("favorites");
     Ok(serde_json::json!({
         "isFavorited": favorited,
         "item": item,
@@ -222,6 +225,7 @@ pub async fn playlists_create(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(pl)
 }
 
@@ -258,6 +262,7 @@ pub async fn playlists_update(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(summary)
 }
 
@@ -276,6 +281,7 @@ pub async fn playlists_delete(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(serde_json::json!({ "deleted": true, "id": id }))
 }
 
@@ -295,6 +301,7 @@ pub async fn playlists_add_tracks(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(pl)
 }
 
@@ -314,6 +321,7 @@ pub async fn playlists_reorder_tracks(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(pl)
 }
 
@@ -333,6 +341,7 @@ pub async fn playlists_remove_track(
     .await
     .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(pl)
 }
 
@@ -438,6 +447,7 @@ pub async fn playlists_import(
         .map_err(|e| e.to_string())?;
     let pl = repo.add_tracks(&pl.id, &tracks).map_err(|e| e.to_string())?;
     emit_library_update(&app, "playlists");
+    state.cloud_sync.notify_local_change("playlists");
     Ok(pl)
 }
 
@@ -545,6 +555,7 @@ pub async fn discovery_dismiss(
             .discovery
             .dismiss_track(&track_identifier)
             .map_err(|e| e.to_string())?;
+        st.cloud_sync.notify_local_change("eq_and_meta");
         Ok(serde_json::json!({ "dismissed": true }))
     })
     .await
@@ -595,6 +606,7 @@ pub async fn search_history_record(
         let item = repo
             .record(&query, source.as_deref().unwrap_or("all"))
             .map_err(|e| e.to_string())?;
+        st.cloud_sync.notify_local_change("eq_and_meta");
         Ok(serde_json::json!({ "item": item }))
     })
     .await
@@ -607,6 +619,7 @@ pub async fn search_history_clear(state: State<'_, AppState>) -> Result<serde_js
     tokio::task::spawn_blocking(move || {
         let repo = SearchHistoryRepo::new(st.db.clone());
         let deleted = repo.clear().map_err(|e| e.to_string())?;
+        st.cloud_sync.notify_local_change("eq_and_meta");
         Ok(serde_json::json!({ "cleared": true, "deletedCount": deleted }))
     })
     .await
@@ -633,6 +646,7 @@ pub async fn session_save(
     tokio::task::spawn_blocking(move || {
         let repo = SessionRepo::new(st.db.clone());
         repo.save(&session).map_err(|e| e.to_string())?;
+        st.cloud_sync.notify_local_change("session");
         Ok(serde_json::json!({ "saved": true }))
     })
     .await

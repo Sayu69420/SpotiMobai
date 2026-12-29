@@ -230,7 +230,13 @@ pub async fn image_extract_pastel_theme(
         let uri: tauri::http::Uri = url
             .parse()
             .map_err(|e: tauri::http::uri::InvalidUri| e.to_string())?;
-        let resp = crate::protocol::handle_protocol_request_async(state.inner().clone(), uri).await;
+        let resp = crate::protocol::handle_protocol_request_async(
+            state.inner().clone(),
+            tauri::http::Method::GET,
+            uri,
+            None,
+        )
+        .await;
         if resp.status().is_success() {
             resp.into_body()
         } else {
@@ -285,7 +291,12 @@ pub async fn image_extract_palette(
         let uri: tauri::http::Uri = url
             .parse()
             .map_err(|e: tauri::http::uri::InvalidUri| e.to_string())?;
-        let resp = crate::protocol::handle_protocol_request(&state, &uri);
+        let resp = crate::protocol::handle_protocol_request(
+            &state,
+            &tauri::http::Method::GET,
+            &uri,
+            None,
+        );
         if resp.status().is_success() {
             resp.into_body()
         } else {

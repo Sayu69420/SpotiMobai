@@ -3,6 +3,7 @@ use rusqlite::{params, OptionalExtension};
 use spotibai_core::{PlaybackSession, Track};
 use crate::client::Database;
 use crate::error::DbResult;
+use crate::repos::sync_repo::mark_dirty_if_sync_enabled_conn;
 
 fn sanitize_restored_track(t: &mut Track) {
     if t.duration_ms > 0.0 && (t.is_stream || !t.is_seekable) {
@@ -60,6 +61,7 @@ impl SessionRepo {
                  ON CONFLICT(profile_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
                 params![pid, json, now],
             )?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "session")?;
             Ok(())
         })
     }
@@ -68,6 +70,7 @@ impl SessionRepo {
         let pid = self.db.active_profile_id();
         self.db.with_conn(|c| {
             c.execute("DELETE FROM session_state WHERE profile_id = ?", params![pid])?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "session")?;
             Ok(())
         })
     }

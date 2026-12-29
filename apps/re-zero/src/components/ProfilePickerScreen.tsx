@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Pencil, Plus, Settings2, Trash2, X } from 'lucide-react';
+import { Cloud, Pencil, Plus, Settings2, Trash2, X } from 'lucide-react';
 import type { Profile } from '@kaijin-re-zero/shared';
+import { useCloudStore } from '@/store/useCloudStore';
 import { useProfileStore } from '@/store/useProfileStore';
 import { BrandMark } from './BrandMark';
 import { ProfileAvatar } from './ProfileAvatar';
@@ -159,6 +160,14 @@ export const ProfilePickerScreen: React.FC = () => {
                           : 'group-hover:ring-2 group-hover:ring-black/25 dark:group-hover:ring-white/40'
                       }`}
                     />
+                    {profile.syncEnabled && !manageMode && (
+                      <span
+                        title={profile.accountEmail ? `Synced · ${profile.accountEmail}` : 'Cloud synced'}
+                        className="absolute -right-1 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-sky-500 text-white shadow-sm dark:border-[#18181B]"
+                      >
+                        <Cloud size={11} />
+                      </span>
+                    )}
                     {manageMode && (
                       <span
                         aria-hidden="true"
@@ -238,7 +247,16 @@ export const ProfilePickerScreen: React.FC = () => {
         </div>
 
         {/* Footer Actions */}
-        <div className="mt-8 flex items-center gap-3">
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => useCloudStore.getState().openAuthModal('signin')}
+            data-testid="picker-cloud-signin-btn"
+            className="inline-flex items-center gap-2 rounded-full border border-sky-500/25 bg-sky-500/12 px-5 py-2 text-[13px] font-semibold text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+          >
+            <Cloud size={14} />
+            Sign in / Create Account
+          </button>
           <button
             type="button"
             onClick={() => setManageMode((v) => !v)}

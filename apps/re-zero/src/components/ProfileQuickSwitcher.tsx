@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Pencil, Plus, Users } from 'lucide-react';
+import { Check, Cloud, Pencil, Plus, Users } from 'lucide-react';
+import { useCloudStore } from '@/store/useCloudStore';
 import { useProfileStore } from '@/store/useProfileStore';
 import { ProfileAvatar } from './ProfileAvatar';
 
@@ -105,6 +106,9 @@ export const ProfileQuickSwitcher: React.FC<ProfileQuickSwitcherProps> = ({
                 <span className="truncate text-[13px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
                   {activeProfile.name}
                 </span>
+                {activeProfile.syncEnabled && (
+                  <Cloud size={12} className="shrink-0 text-sky-500" aria-label="Cloud synced" />
+                )}
                 <Check size={12} className="shrink-0 text-sky-500" />
               </div>
               <p className="truncate text-[11px] text-[#6E6E73] dark:text-[#98989F]">
@@ -183,6 +187,21 @@ export const ProfileQuickSwitcher: React.FC<ProfileQuickSwitcherProps> = ({
               <Users size={15} className="text-[#6E6E73] dark:text-[#98989F]" />
               <span>Switch Profile (All Profiles)</span>
             </button>
+            {!activeProfile.syncEnabled && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  useCloudStore.getState().openAuthModal('signin');
+                }}
+                data-testid="quick-switcher-cloud-btn"
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[12.5px] font-medium text-sky-600 transition hover:bg-sky-500/10 dark:text-sky-400"
+              >
+                <Cloud size={15} />
+                <span>Sign in / Create Account</span>
+              </button>
+            )}
           </div>
         </motion.div>
       )}

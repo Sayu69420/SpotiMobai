@@ -32,6 +32,7 @@ use spotibai_platform_win::{
     DiscordRpcController, HotkeyManager, SmtcController,
 };
 use spotibai_sources::SourceService;
+use spotibai_sync::{CloudSyncController, FirebaseConfig};
 use crate::prefs::PrefsStore;
 use crate::state::AppState;
 use crate::tray::{build_tray, TrayController};
@@ -138,6 +139,28 @@ fn main() {
         runtime_handle.clone(),
         DiscordRpcConfig::from_prefs(&initial_prefs),
     );
+    let firebase_cfg = FirebaseConfig::load(&paths.data_dir);
+    let cloud_sync = CloudSyncController::new(
+        runtime_handle.clone(),
+        sources.http.clone(),
+        db.clone(),
+        paths.clone(),
+        firebase_cfg,
+    );
+    {
+        let prefs_read_store = prefs.clone();
+        let prefs_apply_store = prefs.clone();
+        let discord_apply = discord_rpc.clone();
+        cloud_sync.set_preferences_hooks(
+            Arc::new(move |_pid| prefs_read_store.get_merged()),
+            Arc::new(move |pid, pp, remote_map| {
+                let next = prefs_apply_store.apply_remote_synced_prefs(pid, pp, |d| {
+                    spotibai_sync::apply_synced_discord_prefs(d, remote_map);
+                });
+                discord_apply.update_config(DiscordRpcConfig::from_prefs(&next));
+            }),
+        );
+    }
     let hotkeys = HotkeyManager::new();
     let initial_eff: EfficiencyRuntimeState =
         evaluate_efficiency(initial_prefs.efficiency_mode, true, true);
@@ -169,6 +192,7 @@ fn main() {
         prefs,
         smtc,
         discord_rpc,
+        cloud_sync,
         hotkeys,
         tray: Arc::new(TrayController::default()),
         runtime_handle: runtime_handle.clone(),
@@ -184,6 +208,7 @@ fn main() {
         mini_suspended: Arc::new(AtomicBool::new(false)),
         main_suspend_confirmed: Arc::new(AtomicBool::new(false)),
         main_reconcile_dirty: Arc::new(AtomicBool::new(false)),
+        cloud_reconcile_dirty: Arc::new(AtomicBool::new(false)),
         occluded_suspend: Arc::new(AtomicBool::new(false)),
         memory_tier: Arc::new(std::sync::atomic::AtomicU8::new(crate::windows::MEMORY_TIER_NORMAL)),
         main_ready_revealed: Arc::new(AtomicBool::new(false)),
@@ -212,10 +237,22 @@ fn main() {
         .manage(state)
         .register_asynchronous_uri_scheme_protocol("spotibai", move |_ctx, req, responder| {
             let st = state_for_protocol.clone();
+            let method = req.method().clone();
             let uri = req.uri().clone();
+            let range_header = req
+                .headers()
+                .get(tauri::http::header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             let rt_handle = st.runtime_handle.clone();
             rt_handle.spawn(async move {
-                let resp = crate::protocol::handle_protocol_request_async(st, uri).await;
+                let resp = crate::protocol::handle_protocol_request_async(
+                    st,
+                    method,
+                    uri,
+                    range_header,
+                )
+                .await;
                 responder.respond(resp);
             });
         })
@@ -247,6 +284,7 @@ fn main() {
             commands::prefs::backgrounds_save_baked,
             commands::prefs::backgrounds_read_baked_data_url,
             commands::prefs::backgrounds_bake_native,
+            commands::prefs::backgrounds_save_poster_and_palette,
             commands::prefs::backgrounds_clear,
             commands::prefs::backend_get_status,
             commands::prefs::backend_restart,
@@ -372,6 +410,19 @@ fn main() {
             commands::misc::fetch_image_data_url,
             commands::misc::process_get_metrics,
             commands::misc::discord_rpc_get_status,
+            // Cloud Sync / Firebase Auth
+            commands::cloud::cloud_get_status,
+            commands::cloud::cloud_register_email,
+            commands::cloud::cloud_login_email,
+            commands::cloud::cloud_login_google,
+            commands::cloud::cloud_cancel_oauth,
+            commands::cloud::cloud_send_password_reset,
+            commands::cloud::cloud_send_verification,
+            commands::cloud::cloud_logout,
+            commands::cloud::cloud_delete_account,
+            commands::cloud::cloud_sync_now,
+            commands::cloud::cloud_set_sync_options,
+            commands::cloud::cloud_link_current_profile,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -414,6 +465,22 @@ fn main() {
             let st_discord = st.clone();
             st.discord_rpc.set_status_callback(Arc::new(move |status| {
                 st_discord.emit_to_main_if_awake(&h_discord, "discord-rpc:status", status);
+            }));
+
+            // Wire Firebase Cloud Sync status + pulled events (suspend-safe)
+            let h_cloud_st = handle.clone();
+            let st_cloud_st = st.clone();
+            st.cloud_sync.set_status_callback(Arc::new(move |status| {
+                st_cloud_st.emit_to_main_if_awake(&h_cloud_st, "cloud:status", status);
+            }));
+            let h_cloud_pull = handle.clone();
+            let st_cloud_pull = st.clone();
+            st.cloud_sync.set_pulled_callback(Arc::new(move |kinds| {
+                if st_cloud_pull.main_suspended.load(Ordering::Acquire) {
+                    st_cloud_pull.cloud_reconcile_dirty.store(true, Ordering::Release);
+                } else {
+                    let _ = h_cloud_pull.emit_to("main", "cloud:pulled", kinds);
+                }
             }));
             let st_pb_hook = st.clone();
             st.audio.set_state_change_callback(Arc::new(move |player, speed| {

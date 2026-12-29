@@ -4,6 +4,7 @@ export type SettingsSectionId =
   | 'appearance'
   | 'desktop'
   | 'performance'
+  | 'account'
   | 'sources'
   | 'discord'
   | 'remote'
@@ -89,6 +90,11 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'tint',
           'ambient',
           'performance mode',
+          'live background',
+          'video background',
+          'mp4',
+          'gif',
+          'animated wallpaper',
         ],
       },
       {
@@ -143,6 +149,24 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     id: 'integrations',
     label: 'Integrations',
     items: [
+      {
+        id: 'account',
+        group: 'integrations',
+        title: 'Account & Cloud Sync',
+        subtitle: 'Optional Firebase account to sync playlists, favorites, stats, and settings.',
+        keywords: [
+          'account',
+          'login',
+          'sign in',
+          'register',
+          'firebase',
+          'cloud',
+          'sync',
+          'backup',
+          'google',
+          'profile',
+        ],
+      },
       {
         id: 'sources',
         group: 'integrations',

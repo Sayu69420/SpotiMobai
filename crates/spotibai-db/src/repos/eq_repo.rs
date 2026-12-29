@@ -6,6 +6,9 @@ use spotibai_core::{
 };
 use crate::client::Database;
 use crate::error::{DbError, DbResult};
+use crate::repos::sync_repo::{
+    clear_tombstone_conn, mark_dirty_if_sync_enabled_conn, record_tombstone_if_sync_enabled_conn,
+};
 
 #[derive(Clone)]
 pub struct EqRepo {
@@ -105,6 +108,8 @@ impl EqRepo {
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, bands_json = excluded.bands_json, updated_at = excluded.updated_at",
                 params![id, pid, trimmed, json, now],
             )?;
+            clear_tombstone_conn(c, &pid, "eq_preset", &lower)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(EqPresetRecord {
                 name: trimmed.to_string(),
                 is_builtin: false,
@@ -134,6 +139,8 @@ impl EqRepo {
                     format!("EQ preset '{trimmed}' not found"),
                 ));
             }
+            record_tombstone_if_sync_enabled_conn(c, &pid, "eq_preset", &lower)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(())
         })
     }

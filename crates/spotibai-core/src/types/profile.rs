@@ -39,6 +39,16 @@ pub struct Profile {
     pub last_used_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<ProfileSummaryCounts>,
+    #[serde(default)]
+    pub firebase_uid: Option<String>,
+    #[serde(default)]
+    pub account_email: Option<String>,
+    #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
+    pub sync_enabled: bool,
+    #[serde(default)]
+    pub last_synced_at: Option<String>,
 }
 
 fn default_avatar_color() -> String {

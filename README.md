@@ -11,7 +11,9 @@
 - **Multi-Source Search & Direct URL Playback (YT Music, Spotify, SoundCloud & Local PC):** Native Rust InnerTube client, SoundCloud v2 + parallel HLS fMP4 assembler, zero-config `open.spotify.com` URL mirroring (plus optional local OAuth credentials for keyword search & exact ISRCs), local lossless library scanning (`.flac`/`.wav`/`.mp3`/`.ogg`), and optional SHA-256 verified `yt-dlp.exe` failover with Win32 Job Object zero-zombie cleanup.
 - **Windows Native Integration:** Native Win32 `SystemMediaTransportControls` (SMTC) so lock-screen & headset controls work even when WebView2 is suspended, DWM Acrylic/Mica backdrops with gaming-safe Alt-Tab transitions, PowerController (`Efficiency Mode: Off / Automatic / On`), system tray controls, and global hotkeys.
 - **Fluid Liquid Morph UI:** Exact v2.1.0 React 19 / Tailwind CSS v4 / Framer Motion visual identity — GPU-composited Liquid Morph transitions, audio-reactive Canvas water-wave progress bar, Quick Jump (`Ctrl+K`), transparent Mini Player, multi-user profiles, 7 procedural surface textures, and custom background uploads with native Rust SIMD WebP pre-baking and WCAG AA (`>= 4.5:1`) auto color sync.
-- **Accurate Listening Stats & Drop-In SQLite Compatibility:** Pause/buffer/seek-aware listening tracker with a 50% play-counting rule, 15 tables with reversible migrations (`001`–`003`), automatic pre-migration backups, and full compatibility with Spotibai v2.1.0 databases.
+- **Native Rust Firebase Accounts & Offline-First Cloud Sync:** Zero-JS-SDK native Rust Firebase Auth + Cloud Firestore REST v1 client (`spotibai-sync`), Windows DPAPI-encrypted token vault (`<userData>/auth/<profile_id>.vault`), SQLite Migration v4 (`004_cloud_sync_accounts`), monthly-bucketed delta sync for playlists/favorites/history/EQ/preferences/session, and optional Google Desktop OAuth2 PKCE sign-in.
+- **Live Backgrounds (Animated GIF & MP4):** Full custom live wallpaper support alongside static images via HTTP `206 Partial Content` byte-range streaming (`spotibai://`), Frame-0 static WebP poster baking with WCAG AA auto color sync, and automatic zero-GPU pause/freeze on blur, minimize, or Efficiency Mode.
+- **Accurate Listening Stats & Drop-In SQLite Compatibility:** Pause/buffer/seek-aware listening tracker with a 50% play-counting rule, 22 tables with reversible migrations (`001`–`004`), automatic pre-migration backups, and full compatibility with Spotibai v2.1.0–v2.2.1 databases.
 - **Installer + Zero-Trace Portable `.exe`:** Standard NSIS Windows installer (`%APPDATA%\Spotibai`) and standalone portable executable (auto-activates `<exe_dir>\data\` whenever the filename contains `portable` or an adjacent `portable.txt` / `.portable` marker exists).
 
 ---
@@ -81,6 +83,21 @@ To use your own custom Discord Application ID instead:
    - `spotibai_paused` — small circular corner badge shown while paused
 3. Copy your **Application ID** and paste it into **Settings → Integrations → Discord Rich Presence** (or set `SPOTIBAI_DISCORD_CLIENT_ID` in your environment; see `.env.example`).
 
+### Firebase Accounts & Cloud Sync
+Spotibai includes built-in defaults for Firebase project **`spotibai-bcf3a`** so Email/Password Cloud Sync works natively from Rust (zero Firebase JS SDK in WebView2, refresh tokens encrypted via Windows DPAPI).
+
+To deploy the hardened Firestore Security Rules to your Firebase project:
+```bash
+cd firebase
+npx firebase-tools deploy --only firestore:rules
+```
+To run the local Auth + Firestore Emulator rules test suite:
+```bash
+cd firebase
+npx firebase-tools emulators:exec --only auth,firestore --project demo-spotibai "node --test tests/firestore.rules.test.mjs"
+```
+To enable **"Continue with Google"** sign-in (or point Spotibai at your own Firebase project), set `SPOTIBAI_GOOGLE_OAUTH_CLIENT_ID` (and optional `SPOTIBAI_GOOGLE_OAUTH_CLIENT_SECRET`, `SPOTIBAI_FIREBASE_API_KEY`, `SPOTIBAI_FIREBASE_PROJECT_ID`) in your environment or `<userData>/firebase-config.json` (see `.env.example`).
+
 ---
 
 ## Project Structure
@@ -90,7 +107,9 @@ To use your own custom Discord Application ID instead:
 │   ├── spotibai-db/            # rusqlite bundled DB (15 tables, reversible migrations 001–003)
 │   ├── spotibai-sources/       # InnerTube, SoundCloud v2/HLS, Spotify mirror, yt-dlp, cache, lyrics, LAN remote
 │   ├── spotibai-audio/         # Native 48 kHz dual-deck WASAPI audio & SIMD DSP engine
-│   └── spotibai-platform-win/  # Win32 DWM, SMTC, PowerController, Tray, Hotkeys, Portable paths, Job Objects
+│   ├── spotibai-platform-win/  # Win32 DWM, SMTC, DPAPI vault, PowerController, Tray, Hotkeys, Job Objects
+│   └── spotibai-sync/          # Native Rust Firebase Auth REST, Google PKCE, Firestore REST delta sync
+├── firebase/                   # firebase.json, hardened firestore.rules, indexes & Emulator test suite
 ├── src-tauri/                  # Tauri v2 app shell, 3 windows (Splash, Main, Mini), spotibai:// protocol
 ├── apps/re-zero/               # Preserved React 19 + Tailwind CSS v4 + Framer Motion UI
 ├── packages/shared/            # Shared TypeScript schemas, constants & types

@@ -55,11 +55,12 @@ mod tests {
             "eq_presets", "favorites", "guild_settings", "legacy_stats_backup",
             "listening_history", "local_cache", "playlist_tracks", "playlists",
             "profile_preferences", "profiles", "queue_snapshots", "schema_migrations",
-            "search_history", "session_state", "spotify_mirror_cache", "track_volumes",
+            "search_history", "session_state", "spotify_mirror_cache", "sync_state",
+            "sync_tombstones", "track_volumes",
         ] {
             assert!(tables.contains(&expected.to_string()), "missing table {expected}");
         }
-        assert_eq!(tables.len(), 20);
+        assert_eq!(tables.len(), 22);
         let eq = EqRepo::new(db.clone()).list().unwrap();
         assert_eq!(eq.len(), 16);
     }
@@ -86,8 +87,8 @@ mod tests {
         }
 
         let (db, mig) = Database::open(&db_path, "C:/Music").unwrap();
-        assert_eq!(mig.current_version, 3);
-        assert_eq!(mig.applied_versions, vec![1, 2, 3]);
+        assert_eq!(mig.current_version, 4);
+        assert_eq!(mig.applied_versions, vec![1, 2, 3, 4]);
         assert!(mig.backup_path.as_ref().is_some_and(|p| std::path::Path::new(p).exists()));
 
         // Legacy favorite matched via canonical ID
@@ -126,14 +127,53 @@ mod tests {
         assert!((st.total_duration_ms - 55_000.0).abs() < 1.0);
         assert_eq!(st.unique_tracks, 1);
 
-        // Reversible rollback 3 -> 0 -> 3
+        // Reversible rollback 4 -> 0 -> 4
         db.with_conn_mut(|c| {
             let rolled = rollback_migration(c, 0)?;
-            assert_eq!(rolled, vec![3, 2, 1]);
+            assert_eq!(rolled, vec![4, 3, 2, 1]);
             let reapplied = run_migrations(c, &db_path)?;
-            assert_eq!(reapplied.applied_versions, vec![1, 2, 3]);
+            assert_eq!(reapplied.applied_versions, vec![1, 2, 3, 4]);
             Ok(())
         }).unwrap();
         assert!(favs.is_favorited("dQw4w9WgXcQ").unwrap());
+    }
+
+    #[test]
+    fn migration_v4_dirty_tracking_and_tombstones_reversible() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("kaijin-v221.db");
+        let (db, _) = Database::open(&db_path, "C:/Music").unwrap();
+        let sync = SyncRepo::new(db.clone());
+        let favs = FavoritesRepo::new(db.clone());
+        let playlists = PlaylistsRepo::new(db.clone());
+
+        // Local-only profile stays untouched (sync_enabled == 0 => no dirty flags)
+        let _ = favs.toggle(&sample_track("yt:11111111111", "T1", "A1", 100_000.0)).unwrap();
+        assert_eq!(sync.count_dirty("default").unwrap(), 0);
+
+        // Link profile => subsequent mutations mark dirty and deletions create tombstones
+        sync.link_profile_cloud("default", "uid_alice", "alice@example.com", true, true).unwrap();
+        let pl = playlists.create("Roadtrip", None, None, None).unwrap();
+        assert!(sync.list_dirty_namespaces("default").unwrap().iter().any(|d| d.namespace == "playlists"));
+        playlists.delete(&pl.id).unwrap();
+        let tombs = sync.list_tombstones("default", "playlist").unwrap();
+        assert_eq!(tombs.len(), 1);
+        assert_eq!(tombs[0].entity_id, pl.id);
+
+        // Local-source track favorite must NOT dirty cloud favorites
+        let mut local_t = sample_track("local:C:/a.flac", "Local", "Artist", 120_000.0);
+        local_t.source = SearchSource::Local;
+        let _ = favs.toggle(&local_t).unwrap();
+        assert!(!sync.list_dirty_namespaces("default").unwrap().iter().any(|d| d.namespace == "favorites"));
+
+        // Reversible 4 -> 3 -> 4
+        db.with_conn_mut(|c| {
+            assert_eq!(rollback_migration(c, 3)?, vec![4]);
+            let re = run_migrations(c, &db_path)?;
+            assert_eq!(re.applied_versions, vec![4]);
+            assert_eq!(re.current_version, 4);
+            Ok(())
+        }).unwrap();
+        assert!(favs.is_favorited("yt:11111111111").unwrap());
     }
 }

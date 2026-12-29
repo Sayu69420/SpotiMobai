@@ -49,6 +49,10 @@ export interface VisualAppearanceConfig {
 const DEFAULT_CUSTOM_BG_STATE: CustomBackgroundConfig = {
   enabled: false,
   imageFileName: null,
+  mediaKind: 'image',
+  posterFileName: null,
+  playbackRate: 1.0,
+  pauseWhenUnfocused: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,
@@ -175,6 +179,8 @@ interface UiState {
   commandPaletteOpen: boolean;
   isMiniMode: boolean;
   isLowPowerMode: boolean;
+  windowVisible: boolean;
+  windowFocused: boolean;
   efficiencyState: EfficiencyRuntimeState | null;
   backendStatus: BackendBootStatus | null;
   activePopover: ActivePopover;
@@ -206,6 +212,8 @@ interface UiState {
 
   setIsMiniMode: (mini: boolean) => void;
   setIsLowPowerMode: (lowPower: boolean) => void;
+  setWindowVisible: (visible: boolean) => void;
+  setWindowFocused: (focused: boolean) => void;
   setEfficiencyState: (state: EfficiencyRuntimeState | null) => void;
   setBackendStatus: (status: BackendBootStatus | null) => void;
 
@@ -248,6 +256,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   commandPaletteOpen: false,
   isMiniMode: false,
   isLowPowerMode: false,
+  windowVisible: true,
+  windowFocused: true,
   efficiencyState: null,
   backendStatus: null,
   activePopover: null,
@@ -373,6 +383,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   setIsMiniMode: (mini) => set({ isMiniMode: mini, activePopover: null }),
   setIsLowPowerMode: (lowPower) => set({ isLowPowerMode: lowPower }),
+  setWindowVisible: (windowVisible) => set({ windowVisible }),
+  setWindowFocused: (windowFocused) => set({ windowFocused }),
   setEfficiencyState: (efficiencyState) => set({ efficiencyState }),
 
   setBackendStatus: (status) => set({ backendStatus: status }),

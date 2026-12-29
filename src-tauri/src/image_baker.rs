@@ -1,6 +1,6 @@
 use std::io::Cursor;
 use fast_image_resize::{images::Image as FirImage, FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{codecs::gif::GifDecoder, AnimationDecoder, DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha1::{Digest, Sha1};
 use spotibai_core::{
     build_theme_from_palette, extract_palette_from_rgba, extract_pastel_theme_from_rgba,
@@ -69,6 +69,65 @@ pub fn import_background_bytes(raw: &[u8]) -> Result<(Vec<u8>, &'static str, u32
         .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
         .map_err(|e| e.to_string())?;
     Ok((out, "webp", rw, rh))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedBackgroundMedia {
+    StaticImage(&'static str),
+    Gif,
+    Mp4,
+}
+
+const ALLOWED_MP4_BRANDS: &[&[u8; 4]] = &[
+    b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ", b"M4VH",
+    b"M4VP", b"dash", b"MSNV",
+];
+
+/// Validates background media strictly via magic bytes (never trusting file extensions).
+pub fn detect_background_media_magic(header: &[u8]) -> Option<DetectedBackgroundMedia> {
+    if header.len() >= 8 && header[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some(DetectedBackgroundMedia::StaticImage("png"));
+    }
+    if header.len() >= 3 && header[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some(DetectedBackgroundMedia::StaticImage("jpg"));
+    }
+    if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return Some(DetectedBackgroundMedia::StaticImage("webp"));
+    }
+    if header.len() >= 2 && &header[..2] == b"BM" {
+        return Some(DetectedBackgroundMedia::StaticImage("bmp"));
+    }
+    if header.len() >= 6 && (&header[..6] == b"GIF87a" || &header[..6] == b"GIF89a") {
+        return Some(DetectedBackgroundMedia::Gif);
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        let brand: [u8; 4] = [header[8], header[9], header[10], header[11]];
+        if ALLOWED_MP4_BRANDS.iter().any(|b| *b == &brand) {
+            return Some(DetectedBackgroundMedia::Mp4);
+        }
+        return None;
+    }
+    None
+}
+
+/// Decodes only Frame 0 and probes for Frame 1 existence so huge animated GIFs never inflate RAM.
+/// Returns `(is_animated, frame0_webp_bytes, width, height)`.
+pub fn inspect_gif_and_extract_frame0(raw: &[u8]) -> Result<(bool, Vec<u8>, u32, u32), String> {
+    let decoder = GifDecoder::new(Cursor::new(raw)).map_err(|e| format!("Invalid GIF: {e}"))?;
+    let mut frames = decoder.into_frames();
+    let first = frames
+        .next()
+        .ok_or_else(|| "GIF contains no frames".to_string())?
+        .map_err(|e| format!("Failed to decode GIF frame 0: {e}"))?;
+    let is_animated = frames.next().is_some();
+    let img = DynamicImage::ImageRgba8(first.into_buffer());
+    let resized = simd_fit_max(&img, 1920, FirFilter::CatmullRom);
+    let (rw, rh) = (resized.width(), resized.height());
+    let mut out = Vec::new();
+    resized
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
+        .map_err(|e| e.to_string())?;
+    Ok((is_animated, out, rw, rh))
 }
 
 /// Pre-bakes Gaussian blur + dark/light dim scrim into a single static WebP image in native Rust.
@@ -249,4 +308,84 @@ pub fn baked_bg_filename(base_name: &str, blur_px: f64, dim_percent: f64, dark: 
     let key = format!("{}|{}|{}|{}", base_name, blur_px.round() as i32, dim_percent.round() as i32, if dark { 'd' } else { 'l' });
     let hash = hex::encode(Sha1::digest(key.as_bytes()));
     format!("bg-baked-{}.webp", &hash[..12])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame};
+    use std::time::Duration;
+
+    fn make_test_gif(frame_count: usize) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            for i in 0..frame_count {
+                let mut img = RgbaImage::new(8, 8);
+                let px = if i % 2 == 0 {
+                    Rgba([240, 80, 90, 255])
+                } else {
+                    Rgba([40, 140, 240, 255])
+                };
+                for p in img.pixels_mut() {
+                    *p = px;
+                }
+                let frame = Frame::from_parts(img, 0, 0, Delay::from_saturating_duration(Duration::from_millis(80)));
+                enc.encode_frame(frame).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn validates_magic_bytes_and_rejects_spoofed_or_qt_files() {
+        assert_eq!(
+            detect_background_media_magic(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]),
+            Some(DetectedBackgroundMedia::StaticImage("png"))
+        );
+        assert_eq!(
+            detect_background_media_magic(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Some(DetectedBackgroundMedia::StaticImage("jpg"))
+        );
+        assert_eq!(
+            detect_background_media_magic(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some(DetectedBackgroundMedia::StaticImage("webp"))
+        );
+        assert_eq!(
+            detect_background_media_magic(b"BM\x00\x00\x00\x00"),
+            Some(DetectedBackgroundMedia::StaticImage("bmp"))
+        );
+        assert_eq!(detect_background_media_magic(b"GIF89a\x01\x00"), Some(DetectedBackgroundMedia::Gif));
+        assert_eq!(detect_background_media_magic(b"GIF87a\x01\x00"), Some(DetectedBackgroundMedia::Gif));
+        assert_eq!(
+            detect_background_media_magic(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00"),
+            Some(DetectedBackgroundMedia::Mp4)
+        );
+        assert_eq!(
+            detect_background_media_magic(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"),
+            Some(DetectedBackgroundMedia::Mp4)
+        );
+        assert_eq!(
+            detect_background_media_magic(b"\x00\x00\x00\x18ftypqt  \x00\x00\x00\x00"),
+            None,
+            "QuickTime qt brand must be rejected"
+        );
+        assert_eq!(detect_background_media_magic(b"<html><script>alert(1)</script>"), None);
+    }
+
+    #[test]
+    fn gif_inspector_distinguishes_single_frame_vs_animated() {
+        let static_gif = make_test_gif(1);
+        let (is_anim1, webp1, w1, h1) = inspect_gif_and_extract_frame0(&static_gif).unwrap();
+        assert!(!is_anim1);
+        assert_eq!((w1, h1), (8, 8));
+        assert!(!webp1.is_empty());
+
+        let anim_gif = make_test_gif(2);
+        let (is_anim2, webp2, w2, h2) = inspect_gif_and_extract_frame0(&anim_gif).unwrap();
+        assert!(is_anim2);
+        assert_eq!((w2, h2), (8, 8));
+        assert!(!webp2.is_empty());
+    }
 }

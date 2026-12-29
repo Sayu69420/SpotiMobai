@@ -1,3 +1,4 @@
+pub mod cloud;
 pub mod diagnostics;
 pub mod discovery;
 pub mod ipc;
@@ -8,6 +9,7 @@ pub mod remote;
 pub mod settings;
 pub mod track;
 
+pub use cloud::*;
 pub use diagnostics::*;
 pub use discovery::*;
 pub use ipc::*;

@@ -18,6 +18,7 @@ spotibai-db.workspace = true
 spotibai-sources.workspace = true
 spotibai-audio.workspace = true
 spotibai-platform-win.workspace = true
+spotibai-sync.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-shell.workspace = true
@@ -39,3 +40,6 @@ chrono.workspace = true
 uuid.workspace = true
 mimalloc = { workspace = true, optional = true }
 dhat = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

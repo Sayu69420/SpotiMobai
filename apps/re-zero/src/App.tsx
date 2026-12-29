@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import type { ThemeMode } from '@kaijin-re-zero/shared';
 import { AmbientMesh } from './components/AmbientMesh';
+import { AuthModal } from './components/AuthModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevResourceOverlay } from './components/DevResourceOverlay';
 import { ExpandedNowPlaying } from './components/ExpandedNowPlaying';
@@ -21,6 +22,7 @@ import { animationScheduler } from './lib/animationScheduler';
 import { resolveArtworkUrl } from './lib/format';
 import { localAudioEngine } from './lib/localAudioEngine';
 import { MediaSessionController } from './lib/mediaSessionController';
+import { useCloudStore } from './store/useCloudStore';
 import { useConnectionStore } from './store/useConnectionStore';
 import { usePlayerStore } from './store/usePlayerStore';
 import { useProfileStore } from './store/useProfileStore';
@@ -233,6 +235,8 @@ const MainShellApp: React.FC = () => {
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
   const setIsMiniMode = useUiStore((s) => s.setIsMiniMode);
   const setIsLowPowerMode = useUiStore((s) => s.setIsLowPowerMode);
+  const setWindowVisible = useUiStore((s) => s.setWindowVisible);
+  const setWindowFocused = useUiStore((s) => s.setWindowFocused);
   const setEfficiencyState = useUiStore((s) => s.setEfficiencyState);
   const efficiencyActive = useUiStore((s) => Boolean(s.efficiencyState?.active));
   const setBackendStatus = useUiStore((s) => s.setBackendStatus);
@@ -258,6 +262,7 @@ const MainShellApp: React.FC = () => {
   // Bootstrap preferences & live bridge sync on startup
   useEffect(() => {
     void useConnectionStore.getState().initialize();
+    return useCloudStore.getState().initialize();
   }, []);
 
   // Flush listening time & playback session on window/app close
@@ -290,6 +295,8 @@ const MainShellApp: React.FC = () => {
       const lowPower = Boolean(autoGamingModeRef.current && (hidden || nativeLowPower));
       setIsWindowHidden(hidden);
       setIsLowPowerMode(lowPower);
+      setWindowVisible(!hidden);
+      if (hidden) setWindowFocused(false);
       document.documentElement.classList.toggle('rz-window-hidden', hidden);
       document.documentElement.classList.toggle('rz-low-power', lowPower);
       animationScheduler.setPaused(hidden || lowPower);
@@ -311,6 +318,7 @@ const MainShellApp: React.FC = () => {
         blurTimer = null;
         if (!document.hasFocus()) {
           nativeLowPower = true;
+          setWindowFocused(false);
           applyPowerClasses();
         }
       }, 150);
@@ -321,6 +329,7 @@ const MainShellApp: React.FC = () => {
         blurTimer = null;
       }
       nativeLowPower = false;
+      setWindowFocused(true);
       applyPowerClasses();
     };
 
@@ -365,6 +374,8 @@ const MainShellApp: React.FC = () => {
         .getState()
         .then((st) => {
           setEfficiencyState(st);
+          setWindowVisible(st.windowVisible);
+          setWindowFocused(st.windowFocused);
           const applyEffClass = Boolean(
             st.active && (st.mode === 'on' || st.onBattery || st.powerSaver || !st.windowVisible),
           );
@@ -376,6 +387,8 @@ const MainShellApp: React.FC = () => {
       cleanups.push(
         window.reZero.efficiency.onStateChange((st) => {
           setEfficiencyState(st);
+          setWindowVisible(st.windowVisible);
+          setWindowFocused(st.windowFocused);
           const applyEffClass = Boolean(
             st.active && (st.mode === 'on' || st.onBattery || st.powerSaver || !st.windowVisible),
           );
@@ -444,7 +457,7 @@ const MainShellApp: React.FC = () => {
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [setIsMiniMode, setIsLowPowerMode, setEfficiencyState, setBackendStatus]);
+  }, [setIsMiniMode, setIsLowPowerMode, setWindowVisible, setWindowFocused, setEfficiencyState, setBackendStatus]);
 
   // Bridge live player state -> dedicated transparent Mini Player window & execute Mini Player commands
   useEffect(() => {
@@ -818,6 +831,7 @@ const MainShellApp: React.FC = () => {
 
           {/* Create / Edit / Delete Profile Modals */}
           <ProfileEditorModal />
+          <AuthModal />
 
           {/* Floating Frosted-Glass Toast Notifications */}
           <ToastContainer />

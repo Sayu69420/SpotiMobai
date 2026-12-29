@@ -40,6 +40,11 @@ export const ProfileSchema = z.object({
   createdAt: z.string(),
   lastUsedAt: z.string(),
   stats: ProfileSummaryCountsSchema.optional(),
+  firebaseUid: z.string().nullable().optional(),
+  accountEmail: z.string().nullable().optional(),
+  emailVerified: z.boolean().optional(),
+  syncEnabled: z.boolean().optional(),
+  lastSyncedAt: z.string().nullable().optional(),
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
@@ -80,6 +85,10 @@ export const ProfilePreferencesSchema = z.object({
   customBackground: CustomBackgroundConfigSchema.default({
     enabled: false,
     imageFileName: null,
+    mediaKind: 'image',
+    posterFileName: null,
+    playbackRate: 1.0,
+    pauseWhenUnfocused: true,
     positionX: 50,
     positionY: 50,
     zoom: 100,

@@ -4288,11 +4288,13 @@ dependencies = [
  "spotibai-db",
  "spotibai-platform-win",
  "spotibai-sources",
+ "spotibai-sync",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -4408,6 +4410,31 @@ dependencies = [
  "url",
  "uuid",
  "windows",
+ "wiremock",
+]
+
+[[package]]
+name = "spotibai-sync"
+version = "2.2.1"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "fast_image_resize",
+ "image",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spotibai-core",
+ "spotibai-db",
+ "spotibai-platform-win",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
  "wiremock",
 ]
 

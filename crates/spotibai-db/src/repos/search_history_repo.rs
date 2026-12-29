@@ -3,6 +3,7 @@ use rusqlite::params;
 use spotibai_core::SearchHistoryItem;
 use crate::client::Database;
 use crate::error::DbResult;
+use crate::repos::sync_repo::mark_dirty_if_sync_enabled_conn;
 
 const MAX_ENTRIES_PER_PROFILE: i64 = 50;
 
@@ -59,6 +60,7 @@ impl SearchHistoryRepo {
                  )",
                 params![pid, pid, MAX_ENTRIES_PER_PROFILE],
             )?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(Some(SearchHistoryItem {
                 id,
                 query: trimmed.to_string(),
@@ -72,6 +74,7 @@ impl SearchHistoryRepo {
         let pid = self.db.active_profile_id();
         self.db.with_conn(|c| {
             let deleted = c.execute("DELETE FROM search_history WHERE profile_id = ?", params![pid])?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(deleted as u64)
         })
     }

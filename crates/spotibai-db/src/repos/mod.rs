@@ -9,6 +9,7 @@ pub mod search_history_repo;
 pub mod session_repo;
 pub mod settings_repo;
 pub mod snapshot_repo;
+pub mod sync_repo;
 
 pub use cache_repo::CacheRepo;
 pub use eq_repo::EqRepo;
@@ -21,3 +22,7 @@ pub use search_history_repo::SearchHistoryRepo;
 pub use session_repo::SessionRepo;
 pub use settings_repo::{GuildSettingsRow, SettingsRepo};
 pub use snapshot_repo::{SnapshotRepo, TrackVolumeRepo};
+pub use sync_repo::{
+    ExportedEqAndMeta, ExportedEqPreset, ExportedHistorySession, ExportedTrackVolume,
+    SyncDirtyNamespace, SyncRepo, SyncTombstone,
+};

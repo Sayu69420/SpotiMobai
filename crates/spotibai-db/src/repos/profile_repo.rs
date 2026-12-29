@@ -4,6 +4,7 @@ use uuid::Uuid;
 use spotibai_core::{Profile, ProfilePreferences, ProfileSummaryCounts, PROFILE_AVATAR_COLORS};
 use crate::client::Database;
 use crate::error::{DbError, DbResult};
+use crate::repos::sync_repo::mark_dirty_if_sync_enabled_conn;
 
 #[derive(Clone)]
 pub struct ProfileRepo {
@@ -52,7 +53,8 @@ impl ProfileRepo {
     pub fn list(&self) -> DbResult<Vec<Profile>> {
         let mut profiles = self.db.with_conn(|c| {
             let mut stmt = c.prepare_cached(
-                "SELECT id, name, avatar_path, avatar_color, created_at, last_used_at
+                "SELECT id, name, avatar_path, avatar_color, created_at, last_used_at,
+                        firebase_uid, account_email, email_verified, sync_enabled, last_synced_at
                  FROM profiles ORDER BY last_used_at DESC, created_at ASC",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -65,6 +67,11 @@ impl ProfileRepo {
                     created_at: r.get(4)?,
                     last_used_at: r.get(5)?,
                     stats: None,
+                    firebase_uid: r.get(6)?,
+                    account_email: r.get(7)?,
+                    email_verified: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                    sync_enabled: r.get::<_, i64>(9).unwrap_or(0) != 0,
+                    last_synced_at: r.get(10)?,
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -78,7 +85,8 @@ impl ProfileRepo {
     pub fn get_by_id(&self, id: &str) -> DbResult<Option<Profile>> {
         let found = self.db.with_conn(|c| {
             c.query_row(
-                "SELECT id, name, avatar_path, avatar_color, created_at, last_used_at
+                "SELECT id, name, avatar_path, avatar_color, created_at, last_used_at,
+                        firebase_uid, account_email, email_verified, sync_enabled, last_synced_at
                  FROM profiles WHERE id = ?",
                 params![id],
                 |r| {
@@ -91,6 +99,11 @@ impl ProfileRepo {
                         created_at: r.get(4)?,
                         last_used_at: r.get(5)?,
                         stats: None,
+                        firebase_uid: r.get(6)?,
+                        account_email: r.get(7)?,
+                        email_verified: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                        sync_enabled: r.get::<_, i64>(9).unwrap_or(0) != 0,
+                        last_synced_at: r.get(10)?,
                     })
                 },
             )
@@ -171,6 +184,11 @@ impl ProfileRepo {
                 created_at: now.clone(),
                 last_used_at: now,
                 stats: Some(ProfileSummaryCounts::default()),
+                firebase_uid: None,
+                account_email: None,
+                email_verified: false,
+                sync_enabled: false,
+                last_synced_at: None,
             })
         })
     }
@@ -195,6 +213,7 @@ impl ProfileRepo {
                 "UPDATE profiles SET name = ?, avatar_color = ?, avatar_path = ? WHERE id = ?",
                 params![next_name, next_color, next_avatar, id],
             )?;
+            mark_dirty_if_sync_enabled_conn(c, id, "profile")?;
             Ok(())
         })?;
         self.get_by_id(id)?
@@ -255,6 +274,21 @@ impl ProfileRepo {
     }
 
     pub fn save_preferences(&self, profile_id: &str, prefs: &ProfilePreferences) -> DbResult<ProfilePreferences> {
+        let json = serde_json::to_string(prefs)?;
+        let now = Utc::now().to_rfc3339();
+        self.db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO profile_preferences (profile_id, payload_json, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(profile_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+                params![profile_id, json, now],
+            )?;
+            mark_dirty_if_sync_enabled_conn(c, profile_id, "preferences")?;
+            Ok(prefs.clone())
+        })
+    }
+
+    /// Saves pulled cloud preferences without re-marking the `preferences` sync namespace dirty.
+    pub fn save_preferences_quiet(&self, profile_id: &str, prefs: &ProfilePreferences) -> DbResult<ProfilePreferences> {
         let json = serde_json::to_string(prefs)?;
         let now = Utc::now().to_rfc3339();
         self.db.with_conn(|c| {

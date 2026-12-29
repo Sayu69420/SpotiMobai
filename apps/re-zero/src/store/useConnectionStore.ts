@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DEFAULT_BRIDGE_URL,
+  inferBackgroundMediaKind,
   type AudioEngineStatus,
   type BridgeSettings,
   type DesktopPreferences,
@@ -23,6 +24,10 @@ const LOCAL_PREFS_STORAGE_KEY = 're-zero-desktop-prefs';
 export const DEFAULT_CUSTOM_BACKGROUND: DesktopPreferences['customBackground'] = {
   enabled: false,
   imageFileName: null,
+  mediaKind: 'image',
+  posterFileName: null,
+  playbackRate: 1.0,
+  pauseWhenUnfocused: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,
@@ -239,6 +244,26 @@ export async function hydrateCustomBackground(
   if (!bgApi) return;
 
   try {
+    const kind = bg.mediaKind === 'video' || bg.mediaKind === 'gif'
+      ? bg.mediaKind
+      : inferBackgroundMediaKind(bg.imageFileName);
+
+    if (kind === 'gif' || kind === 'video') {
+      const rawUrl = await bgApi.readDataUrl(bg.imageFileName);
+      if (seq !== bgHydrateSeq) return;
+      ui.setCustomBackgroundDataUrl(rawUrl);
+      const posterSrc = bg.posterFileName ?? bg.imageFileName;
+      const cachedBaked = await bgApi.readBakedDataUrl?.(
+        posterSrc,
+        bg.blurPx,
+        bg.dimPercent,
+        dark,
+      );
+      if (seq !== bgHydrateSeq) return;
+      ui.setCustomBackgroundBakedUrl(cachedBaked ?? null);
+      return;
+    }
+
     const cachedBaked = await bgApi.readBakedDataUrl?.(
       bg.imageFileName,
       bg.blurPx,

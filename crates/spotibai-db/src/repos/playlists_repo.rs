@@ -7,6 +7,9 @@ use spotibai_core::{
 use crate::client::Database;
 use crate::error::{DbError, DbResult};
 use crate::repos::favorites_repo::row_to_track;
+use crate::repos::sync_repo::{
+    clear_tombstone_conn, mark_dirty_if_sync_enabled_conn, record_tombstone_if_sync_enabled_conn,
+};
 
 #[derive(Clone)]
 pub struct PlaylistsRepo {
@@ -155,6 +158,8 @@ impl PlaylistsRepo {
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 params![id, pid, trimmed, description, cover_url, source_url, now, now],
             )?;
+            clear_tombstone_conn(c, &pid, "playlist", &id)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "playlists")?;
             Ok(Playlist {
                 id,
                 name: trimmed.to_string(),
@@ -203,6 +208,7 @@ impl PlaylistsRepo {
                 "UPDATE playlists SET name = ?, description = ?, updated_at = ? WHERE profile_id = ? AND id = ?",
                 params![next_name, next_desc, now, pid, id],
             )?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "playlists")?;
             Self::summary_conn(c, &pid, id)?
                 .ok_or_else(|| DbError::not_found("PLAYLIST_NOT_FOUND", "Playlist not found"))
         })
@@ -218,6 +224,8 @@ impl PlaylistsRepo {
             if deleted == 0 {
                 return Err(DbError::not_found("PLAYLIST_NOT_FOUND", "Playlist not found"));
             }
+            record_tombstone_if_sync_enabled_conn(c, &pid, "playlist", id)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "playlists")?;
             Ok(())
         })
     }
@@ -291,6 +299,7 @@ impl PlaylistsRepo {
                     params![now, playlist_id],
                 )?;
             }
+            mark_dirty_if_sync_enabled_conn(&tx, &pid, "playlists")?;
             tx.commit()?;
             Self::get_by_id_conn(c, &pid, playlist_id)?
                 .ok_or_else(|| DbError::not_found("PLAYLIST_NOT_FOUND", "Playlist not found"))
@@ -320,6 +329,7 @@ impl PlaylistsRepo {
                 }
                 tx.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", params![now, playlist_id])?;
             }
+            mark_dirty_if_sync_enabled_conn(&tx, &pid, "playlists")?;
             tx.commit()?;
             Self::get_by_id_conn(c, &pid, playlist_id)?
                 .ok_or_else(|| DbError::not_found("PLAYLIST_NOT_FOUND", "Playlist not found"))
@@ -349,6 +359,7 @@ impl PlaylistsRepo {
                 }
             }
             tx.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", params![now, playlist_id])?;
+            mark_dirty_if_sync_enabled_conn(&tx, &pid, "playlists")?;
             tx.commit()?;
             Self::get_by_id_conn(c, &pid, playlist_id)?
                 .ok_or_else(|| DbError::not_found("PLAYLIST_NOT_FOUND", "Playlist not found"))

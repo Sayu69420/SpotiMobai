@@ -4,6 +4,7 @@ use rusqlite::{params, OptionalExtension};
 use spotibai_core::{ArtistProfile, DailyMix};
 use crate::client::Database;
 use crate::error::DbResult;
+use crate::repos::sync_repo::mark_dirty_if_sync_enabled_conn;
 
 #[derive(Debug, Clone)]
 pub struct SpotifyMirrorRecord {
@@ -92,6 +93,7 @@ impl DismissedRepo {
                 "INSERT OR REPLACE INTO dismissed_tracks (profile_id, track_identifier, dismissed_at) VALUES (?, ?, ?)",
                 params![pid, track_identifier, now],
             )?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(())
         })
     }

@@ -609,10 +609,21 @@ pub fn suspend_main_webview_now(app: &AppHandle, state: &AppState) {
                         &st_log,
                         &format!("WebView2 TrySuspend completed: is_successful={ok}"),
                     );
+                    if ok {
+                        let st_trim = st_log.clone();
+                        st_log.runtime_handle.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if st_trim.main_suspended.load(Ordering::Acquire) {
+                                let _ = tokio::task::spawn_blocking(
+                                    spotibai_platform_win::trim_process_tree_working_set,
+                                )
+                                .await;
+                            }
+                        });
+                    }
                 }),
             );
         });
-        spotibai_platform_win::trim_process_tree_working_set();
     }
     #[cfg(not(windows))]
     let _ = app;
@@ -636,6 +647,9 @@ pub fn resume_main_webview_if_suspended(app: &AppHandle, state: &AppState) {
     }
     let was_dirty = state.audio.set_webview_suspended(false);
     state.main_reconcile_dirty.store(false, Ordering::Release);
+    if state.cloud_reconcile_dirty.swap(false, Ordering::AcqRel) {
+        let _ = app.emit_to("main", "cloud:pulled", vec!["all"]);
+    }
     let _ = was_dirty;
     state.emit_efficiency_snapshot(app);
 }

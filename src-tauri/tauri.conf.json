@@ -13,7 +13,7 @@
     "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": "default-src 'self' http://ipc.localhost http://spotibai.localhost spotibai: https: http:; img-src 'self' http://spotibai.localhost spotibai: data: blob: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:;"
+      "csp": "default-src 'self' http://ipc.localhost http://spotibai.localhost spotibai: https: http:; img-src 'self' http://spotibai.localhost spotibai: data: blob: https: http:; media-src 'self' http://spotibai.localhost spotibai: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:;"
     }
   },
   "bundle": {

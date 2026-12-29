@@ -59,9 +59,24 @@ export const ExtractedPaletteSchema = z.object({
 });
 export type ExtractedPalette = z.infer<typeof ExtractedPaletteSchema>;
 
+export const CustomBackgroundMediaKindSchema = z.enum(['image', 'gif', 'video']);
+export type CustomBackgroundMediaKind = z.infer<typeof CustomBackgroundMediaKindSchema>;
+
+export function inferBackgroundMediaKind(fileName?: string | null): CustomBackgroundMediaKind {
+  if (!fileName) return 'image';
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video';
+  if (lower.endsWith('.gif')) return 'gif';
+  return 'image';
+}
+
 export const CustomBackgroundConfigSchema = z.object({
   enabled: z.boolean().default(false),
   imageFileName: z.string().nullable().default(null),
+  mediaKind: CustomBackgroundMediaKindSchema.default('image'),
+  posterFileName: z.string().nullable().default(null),
+  playbackRate: z.number().min(0.25).max(2.0).default(1.0),
+  pauseWhenUnfocused: z.boolean().default(true),
   positionX: z.number().min(0).max(100).default(50),
   positionY: z.number().min(0).max(100).default(50),
   zoom: z.number().min(100).max(200).default(100),
@@ -157,6 +172,10 @@ export const DesktopPreferencesSchema = z.object({
   customBackground: CustomBackgroundConfigSchema.default({
     enabled: false,
     imageFileName: null,
+    mediaKind: 'image',
+    posterFileName: null,
+    playbackRate: 1.0,
+    pauseWhenUnfocused: true,
     positionX: 50,
     positionY: 50,
     zoom: 100,

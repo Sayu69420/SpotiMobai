@@ -24,12 +24,15 @@ import {
 import {
   AlertTriangle,
   Check,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
+  LogOut,
+  Mail,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -60,6 +63,7 @@ import { apiClient } from '@/lib/apiClient';
 import { bakeCustomBackground } from '@/lib/backgroundBaker';
 import { formatFileSize, formatTime, resolveArtworkUrl } from '@/lib/format';
 import { localAudioEngine, type LocalAudioDiagnostics } from '@/lib/localAudioEngine';
+import { resolveCustomBackgroundMediaKind } from '@/lib/liveBackground';
 import { extractPaletteFromDataUrl } from '@/lib/paletteExtractor';
 import {
   ALL_SETTINGS_ITEMS,
@@ -67,6 +71,7 @@ import {
   type SettingsSectionId,
 } from '@/lib/settingsSearch';
 import { socketClient } from '@/lib/socketClient';
+import { useCloudStore } from '@/store/useCloudStore';
 import {
   DEFAULT_CUSTOM_BACKGROUND,
   DEFAULT_PREFS,
@@ -218,6 +223,8 @@ function renderSectionIcon(id: SettingsSectionId): React.ReactNode {
       return <SolidDesktopIcon size={14} />;
     case 'performance':
       return <Zap size={14} strokeWidth={2.2} />;
+    case 'account':
+      return <Cloud size={14} strokeWidth={2.2} />;
     case 'sources':
       return <Radio size={14} strokeWidth={2.2} />;
     case 'discord':
@@ -369,7 +376,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const setEfficiencyState = useUiStore((s) => s.setEfficiencyState);
   const customBackgroundDataUrl = useUiStore((s) => s.customBackgroundDataUrl);
   const setCustomBackgroundDataUrl = useUiStore((s) => s.setCustomBackgroundDataUrl);
+  const cloudStatus = useCloudStore((s) => s.status);
+  const cloudBusy = useCloudStore((s) => s.busy);
+  const openAuthModal = useCloudStore((s) => s.openAuthModal);
+  const syncCloudNow = useCloudStore((s) => s.syncNow);
+  const setCloudSyncOptions = useCloudStore((s) => s.setSyncOptions);
+  const resendCloudVerification = useCloudStore((s) => s.sendVerification);
+  const logoutCloud = useCloudStore((s) => s.logout);
+  const deleteCloudAccount = useCloudStore((s) => s.deleteAccount);
 
+  const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
   const [bgUploading, setBgUploading] = useState(false);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -1060,6 +1076,78 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     });
   };
 
+  const captureVideoFrame0Poster = (mediaUrl: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'auto';
+      video.crossOrigin = 'anonymous';
+      let settled = false;
+
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        video.onloadeddata = null;
+        video.onerror = null;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      };
+
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Timed out reading MP4 video frame'));
+      }, 10_000);
+
+      video.onloadeddata = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          const vw = video.videoWidth || 0;
+          const vh = video.videoHeight || 0;
+          if (vw <= 0 || vh <= 0) {
+            cleanup();
+            reject(new Error('Unsupported MP4 codec'));
+            return;
+          }
+          const scale = Math.min(1, 1920 / Math.max(vw, vh));
+          const cw = Math.max(1, Math.round(vw * scale));
+          const ch = Math.max(1, Math.round(vh * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            canvas.width = 0;
+            canvas.height = 0;
+            cleanup();
+            reject(new Error('Canvas 2D unavailable'));
+            return;
+          }
+          ctx.drawImage(video, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL('image/webp', 0.88);
+          canvas.width = 0;
+          canvas.height = 0;
+          cleanup();
+          resolve(dataUrl);
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
+      };
+
+      video.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Unsupported MP4 codec'));
+      };
+
+      video.src = mediaUrl;
+    });
+
   const handleUploadCustomBackground = async () => {
     if (!window.reZero?.backgrounds?.pickAndImport) {
       pushToast('error', 'Custom background upload requires the desktop app.');
@@ -1069,24 +1157,90 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     try {
       const res = await window.reZero.backgrounds.pickAndImport();
       if (res.canceled) return;
-      if (!res.ok || !res.fileName || !res.dataUrl) {
-        pushToast('error', res.error || 'Failed to import background image.');
+      const mediaUrl = res.mediaUrl || res.dataUrl;
+      if (!res.ok || !res.fileName || !mediaUrl) {
+        pushToast('error', res.error || 'Failed to import background media.');
         return;
       }
 
       const dark = isDarkTheme(preferences.theme);
-      const palette = await extractPaletteFromDataUrl(res.dataUrl, dark);
-      setCustomBackgroundDataUrl(res.dataUrl);
+      const mediaKind = res.mediaKind ?? resolveCustomBackgroundMediaKind({
+        mediaKind: 'image',
+        imageFileName: res.fileName,
+      });
+
+      if (mediaKind === 'video') {
+        let posterDataUrl: string;
+        try {
+          posterDataUrl = await captureVideoFrame0Poster(mediaUrl);
+        } catch {
+          await window.reZero.backgrounds.clear?.();
+          pushToast('error', 'Unsupported MP4 codec — please use H.264/AVC MP4');
+          return;
+        }
+        const posterRes = await window.reZero.backgrounds.savePosterAndPalette?.(
+          res.fileName,
+          posterDataUrl,
+          preferences.customBackground.blurPx,
+          preferences.customBackground.dimPercent,
+          dark,
+        );
+        setCustomBackgroundDataUrl(mediaUrl);
+        useUiStore.getState().setCustomBackgroundBakedUrl(posterRes?.bakedPosterUrl ?? posterRes?.posterUrl ?? null);
+        const nextBg = {
+          ...preferences.customBackground,
+          enabled: true,
+          imageFileName: res.fileName,
+          mediaKind: 'video' as const,
+          posterFileName: posterRes?.posterFileName ?? null,
+          playbackRate: preferences.customBackground.playbackRate ?? 1.0,
+          pauseWhenUnfocused: preferences.customBackground.pauseWhenUnfocused ?? true,
+          accentOverride: null,
+          surfaceOverride: null,
+          textOverride: null,
+          extractedPalette: posterRes?.extractedPalette ?? null,
+        };
+        await updatePreferences({ customBackground: nextBg });
+        pushToast('success', 'Live MP4 background applied with WCAG AA color sync');
+        return;
+      }
+
+      if (mediaKind === 'gif') {
+        setCustomBackgroundDataUrl(mediaUrl);
+        useUiStore
+          .getState()
+          .setCustomBackgroundBakedUrl(res.bakedPosterUrl ?? res.posterUrl ?? null);
+        const nextBg = {
+          ...preferences.customBackground,
+          enabled: true,
+          imageFileName: res.fileName,
+          mediaKind: 'gif' as const,
+          posterFileName: res.posterFileName ?? null,
+          pauseWhenUnfocused: preferences.customBackground.pauseWhenUnfocused ?? true,
+          accentOverride: null,
+          surfaceOverride: null,
+          textOverride: null,
+          extractedPalette: res.extractedPalette ?? null,
+        };
+        await updatePreferences({ customBackground: nextBg });
+        pushToast('success', 'Live GIF background applied with WCAG AA color sync');
+        return;
+      }
+
+      const palette = await extractPaletteFromDataUrl(mediaUrl, dark);
+      setCustomBackgroundDataUrl(mediaUrl);
       const nextBg = {
         ...preferences.customBackground,
         enabled: true,
         imageFileName: res.fileName,
+        mediaKind: 'image' as const,
+        posterFileName: null,
         accentOverride: null,
         surfaceOverride: null,
         textOverride: null,
         extractedPalette: palette,
       };
-      const baked = await bakeCustomBackground(res.dataUrl, {
+      const baked = await bakeCustomBackground(mediaUrl, {
         blurPx: nextBg.blurPx,
         dimPercent: nextBg.dimPercent,
         dark,
@@ -1102,7 +1256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     } catch (err) {
       pushToast(
         'error',
-        err instanceof Error ? err.message : 'Could not analyze background image.',
+        err instanceof Error ? err.message : 'Could not analyze background media.',
       );
     } finally {
       setBgUploading(false);
@@ -1762,7 +1916,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                 </div>
 
-                {/* Custom Background Image & Auto Color Sync */}
+                {/* Custom Background Media & Auto Color Sync */}
+                {(() => {
+                  const bgMediaKind = resolveCustomBackgroundMediaKind(preferences.customBackground);
+                  const bgPreviewUrl =
+                    bgMediaKind === 'video'
+                      ? (useUiStore.getState().customBackgroundBakedUrl || customBackgroundDataUrl)
+                      : (customBackgroundDataUrl || useUiStore.getState().customBackgroundBakedUrl);
+                  return (
                 <div className={`${cardCls} flex flex-col gap-4`}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1770,7 +1931,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         Custom Background & Auto Color Sync
                       </p>
                       <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                        Upload an image (PNG, JPEG, WebP, GIF up to 15 MB). Spotibai extracts a matching WCAG AA palette automatically.
+                        Upload PNG, JPEG, WebP (≤ 15 MB), Animated GIF (≤ 25 MB), or MP4 (≤ 80 MB, H.264 recommended). Spotibai extracts a matching WCAG AA palette automatically.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1780,7 +1941,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         onClick={() => void handleUploadCustomBackground()}
                         className="rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-black/85 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111] dark:hover:bg-white"
                       >
-                        {bgUploading ? 'Importing…' : customBackgroundDataUrl ? 'Change Image' : 'Upload Image'}
+                        {bgUploading ? 'Importing…' : preferences.customBackground?.imageFileName ? 'Change Media' : 'Upload Media'}
                       </button>
                       {preferences.customBackground?.imageFileName && (
                         <button
@@ -1796,24 +1957,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
                   {preferences.customBackground?.imageFileName && (
                     <>
-                      {customBackgroundDataUrl && (
+                      {bgPreviewUrl && (
                         <div className="relative h-28 w-full overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/[0.1]">
-                          <div
-                            className="absolute inset-0 bg-cover bg-no-repeat"
-                            style={{
-                              backgroundImage: `url("${customBackgroundDataUrl}")`,
-                              backgroundPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
-                              transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
-                              filter:
-                                preferences.customBackground.blurPx > 0
-                                  ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
-                                  : undefined,
-                            }}
-                          />
+                          {bgMediaKind === 'video' && customBackgroundDataUrl && !useUiStore.getState().customBackgroundBakedUrl ? (
+                            <video
+                              src={customBackgroundDataUrl}
+                              muted
+                              loop
+                              playsInline
+                              autoPlay
+                              preload="metadata"
+                              className="absolute inset-0 h-full w-full object-cover"
+                              style={{
+                                objectPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
+                                transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
+                                filter:
+                                  preferences.customBackground.blurPx > 0
+                                    ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
+                                    : undefined,
+                              }}
+                            />
+                          ) : (
+                            <div
+                              className="absolute inset-0 bg-cover bg-no-repeat"
+                              style={{
+                                backgroundImage: `url("${bgPreviewUrl}")`,
+                                backgroundPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
+                                transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
+                                filter:
+                                  preferences.customBackground.blurPx > 0
+                                    ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
+                                    : undefined,
+                              }}
+                            />
+                          )}
                           <div
                             className="absolute inset-0 bg-black"
                             style={{ opacity: preferences.customBackground.dimPercent / 100 }}
                           />
+                          {(bgMediaKind === 'video' || bgMediaKind === 'gif') && (
+                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-black/72 px-2.5 py-0.5 text-[10px] font-bold tracking-[0.06em] text-white">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                              <span>{bgMediaKind === 'video' ? 'LIVE · MP4' : 'LIVE · GIF'}</span>
+                            </div>
+                          )}
                           {preferences.customBackground.extractedPalette && (
                             <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/72 px-2.5 py-1 text-[10.5px] font-semibold text-white">
                               <span
@@ -1838,6 +2025,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         label="Show Custom Background"
                         description="Display your uploaded background behind panels."
                       />
+
+                      {(bgMediaKind === 'gif' || bgMediaKind === 'video') && (
+                        <ToggleSwitch
+                          checked={preferences.customBackground.pauseWhenUnfocused ?? true}
+                          onChange={(v) => patchCustomBg({ pauseWhenUnfocused: v })}
+                          label="Pause live background when unfocused / gaming"
+                          description="Freezes GIF/MP4 to its static poster on blur or Efficiency Mode for 0.00% background GPU."
+                        />
+                      )}
+
+                      {bgMediaKind === 'video' && (
+                        <SliderControl
+                          label="Video Speed"
+                          valueLabel={`${(preferences.customBackground.playbackRate ?? 1.0).toFixed(2)}×`}
+                          value={preferences.customBackground.playbackRate ?? 1.0}
+                          min={0.25}
+                          max={2.0}
+                          step={0.05}
+                          disabled={!preferences.customBackground.enabled}
+                          onChange={(v) => patchCustomBg({ playbackRate: v })}
+                        />
+                      )}
 
                       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                         <SliderControl
@@ -1989,6 +2198,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     </>
                   )}
                 </div>
+                  );
+                })()}
               </>
             )}
 
@@ -2180,6 +2391,243 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                 </div>
               </>
             )}
+
+            {/* ==================== ACCOUNT & CLOUD SYNC ==================== */}
+            {activeSection === 'account' && (() => {
+              const pill = (() => {
+                switch (cloudStatus.syncState) {
+                  case 'synced':
+                    return {
+                      text: 'Synced',
+                      cls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+                      dot: 'bg-emerald-500',
+                    };
+                  case 'syncing':
+                    return {
+                      text: 'Syncing…',
+                      cls: 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
+                      dot: 'bg-sky-500 animate-pulse',
+                    };
+                  case 'offline':
+                    return {
+                      text:
+                        cloudStatus.pendingChanges > 0
+                          ? `Offline · ${cloudStatus.pendingChanges} pending`
+                          : 'Offline',
+                      cls: 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/14 dark:text-amber-300',
+                      dot: 'bg-amber-500',
+                    };
+                  case 'error':
+                    return {
+                      text: 'Sync Error',
+                      cls: 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
+                      dot: 'bg-rose-500',
+                    };
+                  case 'unconfigured':
+                    return {
+                      text: 'Not Configured',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                  default:
+                    return {
+                      text: 'Offline / Local',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                }
+              })();
+
+              return (
+                <>
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Cloud size={15} className="text-sky-500" />
+                        <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Account &amp; Cloud Sync
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${pill.cls}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${pill.dot}`} />
+                        {pill.text}
+                      </span>
+                    </div>
+
+                    {!cloudStatus.signedIn ? (
+                      <div className="flex flex-col gap-3">
+                        <p className="text-[12.5px] leading-relaxed text-[#6E6E73] dark:text-[#98989F]">
+                          Sign in to securely back up and sync your playlists, favorites, listening stats, EQ presets, and preferences across devices via native Rust Firebase REST (zero WebView2 SDK overhead). Local offline profiles remain 100% available.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openAuthModal('signin')}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#111111] px-4 py-2 text-[12.5px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                          >
+                            <Cloud size={14} />
+                            Sign In / Create Account
+                          </button>
+                          <span className="text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
+                            Refresh tokens encrypted via Windows DPAPI.
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.03] p-3.5 dark:bg-white/[0.04]">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-[14px] font-bold text-[#111111] dark:text-[#F5F5F7]">
+                                {cloudStatus.displayName || 'Spotibai User'}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                                  cloudStatus.emailVerified
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                <Mail size={10} />
+                                {cloudStatus.emailVerified ? 'Verified' : 'Unverified'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                              {cloudStatus.email} · {cloudStatus.lastSyncedAt ? `Last synced ${new Date(cloudStatus.lastSyncedAt).toLocaleString()}` : 'Not synced yet'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {!cloudStatus.emailVerified && (
+                              <button
+                                type="button"
+                                onClick={() => void resendCloudVerification()}
+                                className="rounded-xl border border-black/12 bg-black/[0.04] px-3 py-1.5 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.08] dark:border-white/14 dark:bg-white/[0.07] dark:text-[#F5F5F7]"
+                              >
+                                Resend Verification
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={cloudBusy || cloudStatus.syncState === 'syncing'}
+                              onClick={() => void syncCloudNow()}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                            >
+                              <RefreshCw size={13} className={cloudStatus.syncState === 'syncing' ? 'animate-spin' : ''} />
+                              Sync Now
+                            </button>
+                          </div>
+                        </div>
+
+                        {cloudStatus.lastError && cloudStatus.syncState === 'error' && (
+                          <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                            <AlertTriangle size={14} className="shrink-0" />
+                            <span>{cloudStatus.lastError}</span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-3">
+                          <p className="text-[12px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            Selective Sync
+                          </p>
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.playlists}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, playlists: v })
+                            }
+                            label="Playlists"
+                            description="Sync custom playlists and cloud track order (local files remain on this PC)."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.favorites}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, favorites: v })
+                            }
+                            label="Favorites"
+                            description="Sync liked tracks across devices."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.history}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, history: v })
+                            }
+                            label="Listening History & Stats"
+                            description="Monthly bucketed sync deduped by play session ID."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.preferences}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, preferences: v })
+                            }
+                            label="Preferences & Custom EQ"
+                            description="Theme, playback behavior, and custom EQ presets (never syncs local paths or secrets)."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.session}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, session: v })
+                            }
+                            label="Cross-Device Session Resume"
+                            description="Sync your active queue and position snapshot."
+                          />
+                        </div>
+
+                        <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={() => void logoutCloud()}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-black/12 bg-black/[0.04] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.08] disabled:opacity-50 dark:border-white/14 dark:bg-white/[0.07] dark:text-[#F5F5F7]"
+                          >
+                            <LogOut size={13} />
+                            Sign Out
+                          </button>
+
+                          {!confirmDeleteCloud ? (
+                            <button
+                              type="button"
+                              disabled={cloudBusy}
+                              onClick={() => setConfirmDeleteCloud(true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/12 px-3.5 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                            >
+                              <Trash2 size={13} />
+                              Delete Cloud Account
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11.5px] font-medium text-rose-600 dark:text-rose-400">
+                                Delete cloud data forever?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCloud(false)}
+                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] dark:bg-white/[0.1] dark:text-[#F5F5F7]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cloudBusy}
+                                onClick={() => {
+                                  setConfirmDeleteCloud(false);
+                                  void deleteCloudAccount();
+                                }}
+                                className="rounded-lg bg-rose-500 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-rose-600"
+                              >
+                                Confirm Delete
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
 
             {/* ==================== SOURCES ==================== */}
             {activeSection === 'sources' && (() => {

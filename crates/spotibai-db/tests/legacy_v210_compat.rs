@@ -90,7 +90,7 @@ fn opens_real_v210_database_without_data_loss() {
     }
 
     let (db, mig_res) = Database::open(&db_path, "C:\\Music").unwrap();
-    assert_eq!(mig_res.current_version, 3, "expected migrations 001..003 applied");
+    assert_eq!(mig_res.current_version, 4, "expected migrations 001..004 applied");
     assert!(mig_res.backup_path.is_some(), "expected pre-migration backup in backups/");
 
     let profiles = ProfileRepo::new(db.clone()).list().unwrap();

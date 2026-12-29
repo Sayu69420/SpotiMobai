@@ -1,11 +1,12 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use sha1::{Digest, Sha1};
-use tauri::http::{header, Response, StatusCode};
+use tauri::http::{header, Method, Response, StatusCode};
 use tokio::sync::Notify;
 use spotibai_core::TexturePreset;
 use spotibai_platform_win::AppPaths;
@@ -14,6 +15,135 @@ use crate::state::AppState;
 
 const MAX_REMOTE_ART_BYTES: usize = 6 * 1024 * 1024;
 const MAX_ARTWORK_DISK_BYTES: u64 = 150 * 1024 * 1024;
+pub const MAX_RANGE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const FULL_BG_READ_LIMIT_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Parses a single HTTP `Range: bytes=...` header, clamping each served chunk to `max_chunk`.
+/// Supports `bytes=start-end`, open-ended `bytes=start-`, and suffix `bytes=-suffix` (for MP4 EOF `moov`).
+pub fn parse_http_byte_range(header_val: &str, file_len: u64, max_chunk: u64) -> Result<(u64, u64), ()> {
+    if file_len == 0 || max_chunk == 0 {
+        return Err(());
+    }
+    let spec = header_val
+        .trim()
+        .strip_prefix("bytes=")
+        .ok_or(())?
+        .split(',')
+        .next()
+        .ok_or(())?
+        .trim();
+    let (start_s, end_s) = spec.split_once('-').ok_or(())?;
+    let (start, mut end) = if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        (file_len.saturating_sub(suffix), file_len - 1)
+    } else {
+        let start: u64 = start_s.parse().map_err(|_| ())?;
+        if start >= file_len {
+            return Err(());
+        }
+        let end = if end_s.is_empty() {
+            file_len - 1
+        } else {
+            let parsed_end: u64 = end_s.parse().map_err(|_| ())?;
+            if parsed_end < start {
+                return Err(());
+            }
+            parsed_end.min(file_len - 1)
+        };
+        (start, end)
+    };
+    let capped_end = start.saturating_add(max_chunk.saturating_sub(1));
+    end = end.min(capped_end).min(file_len - 1);
+    Ok((start, end))
+}
+
+fn serve_background_file(
+    full: &Path,
+    method: &Method,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let mut file = match File::open(full) {
+        Ok(f) => f,
+        Err(_) => return not_found(),
+    };
+    let file_len = match file.metadata() {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return not_found(),
+    };
+    let mime = guess_mime(full);
+
+    if *method == Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, file_len.to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(Vec::new())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+
+    let range_spec = match range_header {
+        Some(h) if !h.trim().is_empty() => match parse_http_byte_range(h, file_len, MAX_RANGE_CHUNK_BYTES) {
+            Ok(bounds) => Some(bounds),
+            Err(()) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+        },
+        _ if file_len > FULL_BG_READ_LIMIT_BYTES => {
+            let end = (MAX_RANGE_CHUNK_BYTES - 1).min(file_len.saturating_sub(1));
+            Some((0, end))
+        }
+        _ => None,
+    };
+
+    if let Some((start, end)) = range_spec {
+        let len = end - start + 1;
+        let mut buf = Vec::with_capacity(len as usize);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return not_found();
+        }
+        if file.take(len).read_to_end(&mut buf).is_err() {
+            return not_found();
+        }
+        let actual_len = buf.len() as u64;
+        let actual_end = if actual_len == 0 { start } else { start + actual_len - 1 };
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{actual_end}/{file_len}"))
+            .header(header::CONTENT_LENGTH, actual_len.to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(buf)
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+
+    let mut buf = Vec::with_capacity(file_len as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return not_found();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, buf.len().to_string())
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(buf)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
 
 /// Rejects non-HTTP(S) schemes and loopback/private/link-local SSRF targets.
 pub fn is_safe_remote_art_url(raw: &str) -> bool {
@@ -83,15 +213,19 @@ pub fn cached_remote_art_path(state: &AppState, url: &str, size: u32) -> Option<
 /// Keeps network fetches off blocking threads and only uses `spawn_blocking` for disk/image work.
 pub async fn handle_protocol_request_async(
     state: AppState,
+    method: Method,
     uri: tauri::http::Uri,
+    range_header: Option<String>,
 ) -> Response<Vec<u8>> {
     if uri.path() == "/remote-art" {
         let query = uri.query().unwrap_or("").to_string();
         return handle_remote_art_request(state, &query).await;
     }
-    tokio::task::spawn_blocking(move || handle_protocol_request(&state, &uri))
-        .await
-        .unwrap_or_else(|_| not_found())
+    tokio::task::spawn_blocking(move || {
+        handle_protocol_request(&state, &method, &uri, range_header.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| not_found())
 }
 
 async fn handle_remote_art_request(state: AppState, query: &str) -> Response<Vec<u8>> {
@@ -213,7 +347,9 @@ async fn handle_remote_art_request(state: AppState, query: &str) -> Response<Vec
 /// with zero base64 overhead.
 pub fn handle_protocol_request(
     state: &AppState,
+    method: &Method,
     uri: &tauri::http::Uri,
+    range_header: Option<&str>,
 ) -> Response<Vec<u8>> {
     let path = uri.path();
     let query = uri.query().unwrap_or("");
@@ -248,14 +384,14 @@ pub fn handle_protocol_request(
         return not_found();
     }
 
-    // 3. Custom background: /background/<profile_id>/<file_name>
+    // 3. Custom background (images, animated GIF, streaming HTTP 206 MP4): /background/<profile_id>/<file_name>
     if let Some(rest) = path.strip_prefix("/background/") {
         let mut parts = rest.splitn(2, '/');
         if let (Some(pid), Some(fname)) = (parts.next(), parts.next()) {
             if let Some(dir) = state.paths.profile_backgrounds_dir(pid) {
                 if let Some(full) = AppPaths::ensure_safe_child(&dir, fname) {
-                    if let Ok(bytes) = fs::read(&full) {
-                        return ok_response(bytes, guess_mime(&full));
+                    if full.is_file() {
+                        return serve_background_file(&full, method, range_header);
                     }
                 }
             }
@@ -325,7 +461,9 @@ fn guess_mime(path: &std::path::Path) -> &'static str {
         "png" => "image/png",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "bmp" => "image/bmp",
         "jpg" | "jpeg" => "image/jpeg",
+        "mp4" | "m4v" => "video/mp4",
         _ => "application/octet-stream",
     }
 }
@@ -367,5 +505,52 @@ mod tests {
         assert_eq!(snap_remote_art_bucket(320), 280);
         assert_eq!(snap_remote_art_bucket(544), 544);
         assert_eq!(snap_remote_art_bucket(1280), 544);
+    }
+
+    #[test]
+    fn http_byte_range_parsing_and_clamping() {
+        let max_c = MAX_RANGE_CHUNK_BYTES;
+        let len = 5 * 1024 * 1024;
+        assert_eq!(parse_http_byte_range("bytes=0-", len, max_c), Ok((0, max_c - 1)));
+        assert_eq!(parse_http_byte_range("bytes=100-199", len, max_c), Ok((100, 199)));
+        assert_eq!(parse_http_byte_range("bytes=-16", len, max_c), Ok((len - 16, len - 1)));
+        assert_eq!(parse_http_byte_range("bytes=99999999-", len, max_c), Err(()));
+        assert_eq!(parse_http_byte_range("bytes=200-100", len, max_c), Err(()));
+        assert_eq!(parse_http_byte_range("bytes=-0", len, max_c), Err(()));
+        assert_eq!(parse_http_byte_range("items=0-10", len, max_c), Err(()));
+        assert_eq!(parse_http_byte_range("bytes=0-10", 0, max_c), Err(()));
+    }
+
+    #[test]
+    fn serve_background_file_handles_head_206_suffix_and_416() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bg-test.mp4");
+        let payload: Vec<u8> = (0..1024).map(|i| (i % 251) as u8).collect();
+        fs::write(&file, &payload).unwrap();
+
+        let head = serve_background_file(&file, &Method::HEAD, None);
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "1024");
+        assert_eq!(head.headers().get(header::CONTENT_TYPE).unwrap(), "video/mp4");
+        assert!(head.body().is_empty());
+
+        let full = serve_background_file(&file, &Method::GET, None);
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.body(), &payload);
+
+        let mid = serve_background_file(&file, &Method::GET, Some("bytes=100-199"));
+        assert_eq!(mid.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(mid.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 100-199/1024");
+        assert_eq!(mid.body(), &payload[100..200]);
+
+        let suf = serve_background_file(&file, &Method::GET, Some("bytes=-16"));
+        assert_eq!(suf.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(suf.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 1008-1023/1024");
+        assert_eq!(suf.body(), &payload[1008..1024]);
+
+        let bad = serve_background_file(&file, &Method::GET, Some("bytes=5000-6000"));
+        assert_eq!(bad.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(bad.headers().get(header::CONTENT_RANGE).unwrap(), "bytes */1024");
     }
 }

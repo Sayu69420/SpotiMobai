@@ -5,6 +5,7 @@ export * from './schemas/player.js';
 export * from './schemas/library.js';
 export * from './schemas/settings.js';
 export * from './schemas/profile.js';
+export * from './schemas/cloud.js';
 export * from './schemas/discovery.js';
 export * from './schemas/diagnostics.js';
 export * from './schemas/remote.js';

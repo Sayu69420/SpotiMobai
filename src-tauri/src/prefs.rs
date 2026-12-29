@@ -86,6 +86,24 @@ impl PrefsStore {
         current
     }
 
+    /// Applies pulled remote synced preferences (profile prefs + allowlisted Discord RPC keys)
+    /// without re-marking the `preferences` sync namespace dirty.
+    pub fn apply_remote_synced_prefs(
+        &self,
+        profile_id: &str,
+        pp: &ProfilePreferences,
+        apply_discord: impl FnOnce(&mut DesktopPreferences),
+    ) -> DesktopPreferences {
+        let _ = self.profile_repo.save_preferences_quiet(profile_id, pp);
+        let mut next = self.global.read().clone();
+        apply_discord(&mut next);
+        Self::clamp(&mut next);
+        *self.global.write() = next.clone();
+        Self::write_json_atomic(&self.paths.prefs_file, &next);
+        merge_profile_into_desktop(&mut next, pp);
+        next
+    }
+
     #[allow(dead_code)]
     pub fn get_global_raw(&self) -> DesktopPreferences {
         self.global.read().clone()
@@ -114,6 +132,11 @@ impl PrefsStore {
         p.custom_background.zoom = p.custom_background.zoom.clamp(100.0, 200.0);
         p.custom_background.position_x = p.custom_background.position_x.clamp(0.0, 100.0);
         p.custom_background.position_y = p.custom_background.position_y.clamp(0.0, 100.0);
+        p.custom_background.playback_rate = if p.custom_background.playback_rate.is_finite() {
+            p.custom_background.playback_rate.clamp(0.25, 2.0)
+        } else {
+            1.0
+        };
         p.speed_fx.speed = p.speed_fx.speed.clamp(0.5, 2.0);
         p.speed_fx.pitch_semitones = p.speed_fx.pitch_semitones.clamp(-12.0, 12.0);
         if !matches!(p.max_cache_size_gb, None | Some(1) | Some(3) | Some(10)) {

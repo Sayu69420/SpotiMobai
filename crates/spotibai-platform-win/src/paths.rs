@@ -17,6 +17,7 @@ pub struct AppPaths {
     pub artwork_cache_dir: PathBuf,
     pub backgrounds_dir: PathBuf,
     pub profiles_dir: PathBuf,
+    pub auth_dir: PathBuf,
     pub bin_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub log_file: PathBuf,
@@ -70,6 +71,7 @@ impl AppPaths {
             media_cache_dir,
             backgrounds_dir: data_dir.join("backgrounds"),
             profiles_dir: data_dir.join("profiles"),
+            auth_dir: data_dir.join("auth"),
             bin_dir: data_dir.join("bin"),
             cache_dir: data_dir.join("cache"),
             log_file: data_dir.join("spotibai-backend.log"),
@@ -88,6 +90,7 @@ impl AppPaths {
             &self.artwork_cache_dir,
             &self.backgrounds_dir,
             &self.profiles_dir,
+            &self.auth_dir,
             &self.bin_dir,
             &self.cache_dir,
         ] {
@@ -110,6 +113,14 @@ impl AppPaths {
         let dir = self.profile_dir(profile_id)?.join("backgrounds");
         let _ = fs::create_dir_all(&dir);
         Some(dir)
+    }
+
+    pub fn auth_vault_path(&self, profile_id: &str) -> Option<PathBuf> {
+        if !Self::is_safe_profile_id(profile_id) {
+            return None;
+        }
+        let _ = fs::create_dir_all(&self.auth_dir);
+        Some(self.auth_dir.join(format!("{profile_id}.vault")))
     }
 
     pub fn ensure_safe_child(base: &Path, child_name: &str) -> Option<PathBuf> {

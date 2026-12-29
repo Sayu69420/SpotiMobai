@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod cloud;
 pub mod library;
 pub mod misc;
 pub mod player;

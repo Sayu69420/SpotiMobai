@@ -8,6 +8,7 @@ use spotibai_core::{
 use crate::client::Database;
 use crate::error::DbResult;
 use crate::repos::favorites_repo::row_to_track;
+use crate::repos::sync_repo::mark_dirty_if_sync_enabled_conn;
 
 #[derive(Clone)]
 pub struct HistoryRepo {
@@ -86,6 +87,9 @@ impl HistoryRepo {
                 params![pid, req.play_session_id],
                 |r| r.get(0),
             )?;
+            if req.track.source != spotibai_core::SearchSource::Local && now.len() >= 7 {
+                mark_dirty_if_sync_enabled_conn(c, &pid, &format!("history:{}", &now[..7]))?;
+            }
             Ok(id)
         })
     }
@@ -274,6 +278,7 @@ impl HistoryRepo {
         let pid = self.db.active_profile_id();
         self.db.with_conn(|c| {
             let deleted = c.execute("DELETE FROM listening_history WHERE profile_id = ?", params![pid])?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "history:clear")?;
             Ok(deleted as u64)
         })
     }

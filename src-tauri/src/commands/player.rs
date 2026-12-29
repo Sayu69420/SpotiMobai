@@ -475,13 +475,15 @@ pub async fn player_eq_presets_create(
     payload: CreateEqPresetRequest,
 ) -> Result<EqPresetRecord, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let rec = tokio::task::spawn_blocking(move || {
         EqRepo::new(st.db.clone())
             .save(&payload.name, &payload.bands)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    state.cloud_sync.notify_local_change("eq_and_meta");
+    Ok(rec)
 }
 
 #[tauri::command]
@@ -490,14 +492,16 @@ pub async fn player_eq_presets_delete(
     name: String,
 ) -> Result<serde_json::Value, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         EqRepo::new(st.db.clone())
             .delete(&name)
             .map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({ "deleted": true, "name": name }))
+        Ok::<_, String>(serde_json::json!({ "deleted": true, "name": name }))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    state.cloud_sync.notify_local_change("eq_and_meta");
+    Ok(res)
 }
 
 #[tauri::command]

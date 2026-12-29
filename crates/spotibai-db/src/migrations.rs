@@ -71,6 +71,7 @@ const MIGRATION_NAMES: &[(u32, &str)] = &[
     (1, "001_accurate_listening_stats_and_features"),
     (2, "002_spotify_mirror_cache"),
     (3, "003_multi_user_profiles"),
+    (4, "004_cloud_sync_accounts"),
 ];
 
 fn up_v1(conn: &Connection) -> DbResult<()> {
@@ -516,6 +517,79 @@ fn down_v3(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
+fn up_v4(conn: &Connection) -> DbResult<()> {
+    let cols = get_column_names(conn, "profiles")?;
+    if !cols.contains("firebase_uid") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN firebase_uid TEXT;")?;
+    }
+    if !cols.contains("account_email") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN account_email TEXT;")?;
+    }
+    if !cols.contains("email_verified") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !cols.contains("sync_enabled") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !cols.contains("last_synced_at") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN last_synced_at TEXT;")?;
+    }
+    if !cols.contains("sync_options_json") {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN sync_options_json TEXT;")?;
+    }
+
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_firebase_uid
+           ON profiles (firebase_uid) WHERE firebase_uid IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS sync_state (
+           profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+           namespace TEXT NOT NULL,
+           dirty INTEGER NOT NULL DEFAULT 0,
+           last_local_change_at TEXT,
+           last_synced_at TEXT,
+           remote_etag TEXT,
+           PRIMARY KEY (profile_id, namespace)
+         );
+         CREATE INDEX IF NOT EXISTS idx_sync_state_dirty
+           ON sync_state (profile_id, dirty) WHERE dirty = 1;
+         CREATE TABLE IF NOT EXISTS sync_tombstones (
+           profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+           entity_type TEXT NOT NULL,
+           entity_id TEXT NOT NULL,
+           deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+           synced INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY (profile_id, entity_type, entity_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_sync_tombstones_prune
+           ON sync_tombstones (synced, deleted_at);",
+    )?;
+    Ok(())
+}
+
+fn down_v4(conn: &Connection) -> DbResult<()> {
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_sync_tombstones_prune;
+         DROP TABLE IF EXISTS sync_tombstones;
+         DROP INDEX IF EXISTS idx_sync_state_dirty;
+         DROP TABLE IF EXISTS sync_state;
+         DROP INDEX IF EXISTS idx_profiles_firebase_uid;",
+    )?;
+    let cols = get_column_names(conn, "profiles")?;
+    for col in [
+        "firebase_uid",
+        "account_email",
+        "email_verified",
+        "sync_enabled",
+        "last_synced_at",
+        "sync_options_json",
+    ] {
+        if cols.contains(col) {
+            conn.execute_batch(&format!("ALTER TABLE profiles DROP COLUMN {col};"))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run_migrations(conn: &mut Connection, db_path: &Path) -> DbResult<MigrationRunResult> {
     ensure_migrations_table(conn)?;
     let applied = get_applied_versions(conn)?;
@@ -546,6 +620,7 @@ pub fn run_migrations(conn: &mut Connection, db_path: &Path) -> DbResult<Migrati
                 1 => up_v1(&tx)?,
                 2 => up_v2(&tx)?,
                 3 => up_v3(&tx)?,
+                4 => up_v4(&tx)?,
                 _ => unreachable!(),
             }
             tx.execute(
@@ -598,6 +673,7 @@ pub fn rollback_migration(conn: &mut Connection, target_version: u32) -> DbResul
                 1 => down_v1(&tx)?,
                 2 => down_v2(&tx)?,
                 3 => down_v3(&tx)?,
+                4 => down_v4(&tx)?,
                 _ => unreachable!(),
             }
             tx.execute("DELETE FROM schema_migrations WHERE version = ?", params![version])?;

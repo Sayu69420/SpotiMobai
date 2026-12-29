@@ -4,10 +4,15 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { PastelAccentTheme } from '@/lib/colorExtractor';
 import type {
   AudioEngineStatus,
+  CloudAccountStatus,
+  CloudAuthLinkMode,
+  CloudSyncOptions,
   CreateProfileRequest,
+  CustomBackgroundMediaKind,
   DesktopPreferences,
   DiscordRpcStatus,
   EfficiencyMode,
+  ExtractedPalette,
   HotkeysConfig,
   Profile,
   SearchFilterSource,
@@ -334,11 +339,32 @@ export function installTauriBridge(): void {
           error?: string;
           fileName?: string;
           dataUrl?: string;
+          mediaUrl?: string;
+          mediaKind?: CustomBackgroundMediaKind;
+          posterFileName?: string | null;
+          posterUrl?: string | null;
+          bakedPosterUrl?: string | null;
+          extractedPalette?: ExtractedPalette | null;
           width?: number;
           height?: number;
         }>('backgrounds_pick_and_import'),
       readDataUrl: (fileName: string) =>
         invoke<string | null>('backgrounds_read_data_url', { fileName }),
+      savePosterAndPalette: (baseFileName, posterDataUrl, blurPx, dimPercent, dark) =>
+        invoke<{
+          ok: boolean;
+          error?: string;
+          posterFileName?: string | null;
+          posterUrl?: string | null;
+          bakedPosterUrl?: string | null;
+          extractedPalette?: ExtractedPalette | null;
+        }>('backgrounds_save_poster_and_palette', {
+          baseFileName,
+          posterDataUrl,
+          blurPx,
+          dimPercent,
+          dark,
+        }),
       saveBaked: (baseFileName, dataUrl, blurPx, dimPercent, dark) =>
         invoke<{ ok: boolean; fileName: string | null }>('backgrounds_save_baked', {
           baseFileName,
@@ -401,6 +427,26 @@ export function installTauriBridge(): void {
     discordRpc: {
       getStatus: () => invoke<DiscordRpcStatus>('discord_rpc_get_status'),
       onStatusChange: (cb) => subscribeEvent<DiscordRpcStatus>('discord-rpc:status', cb),
+    },
+    cloud: {
+      getStatus: () => invoke<CloudAccountStatus>('cloud_get_status'),
+      registerEmail: (email, password, displayName, linkMode) =>
+        invoke('cloud_register_email', { email, password, displayName, linkMode }),
+      loginEmail: (email, password, linkMode) =>
+        invoke('cloud_login_email', { email, password, linkMode }),
+      loginGoogle: (linkMode) =>
+        invoke('cloud_login_google', { linkMode }),
+      cancelOAuth: () => invoke<boolean>('cloud_cancel_oauth'),
+      sendPasswordReset: (email) => invoke<boolean>('cloud_send_password_reset', { email }),
+      sendVerification: () => invoke<boolean>('cloud_send_verification'),
+      logout: () => invoke('cloud_logout'),
+      deleteAccount: () => invoke('cloud_delete_account'),
+      syncNow: () => invoke<CloudAccountStatus>('cloud_sync_now'),
+      setSyncOptions: (options: CloudSyncOptions) =>
+        invoke<CloudAccountStatus>('cloud_set_sync_options', { options }),
+      linkCurrentProfile: () => invoke<CloudAccountStatus>('cloud_link_current_profile'),
+      onStatusChange: (cb) => subscribeEvent<CloudAccountStatus>('cloud:status', cb),
+      onPulled: (cb) => subscribeEvent<string[]>('cloud:pulled', cb),
     },
     pickMusicFolder: () => invoke<string | null>('pick_music_folder'),
     getDefaultMusicDir: () => invoke<string>('get_default_music_dir'),

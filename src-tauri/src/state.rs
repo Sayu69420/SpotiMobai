@@ -17,6 +17,7 @@ use spotibai_platform_win::{
     evaluate_efficiency, AppPaths, DiscordRpcController, HotkeyManager, SmtcController,
 };
 use spotibai_sources::SourceService;
+use spotibai_sync::CloudSyncController;
 use crate::prefs::PrefsStore;
 use crate::tray::TrayController;
 
@@ -29,6 +30,7 @@ pub struct AppState {
     pub prefs: PrefsStore,
     pub smtc: SmtcController,
     pub discord_rpc: DiscordRpcController,
+    pub cloud_sync: CloudSyncController,
     pub hotkeys: HotkeyManager,
     pub tray: Arc<TrayController>,
     pub runtime_handle: tokio::runtime::Handle,
@@ -44,6 +46,7 @@ pub struct AppState {
     pub mini_suspended: Arc<AtomicBool>,
     pub main_suspend_confirmed: Arc<AtomicBool>,
     pub main_reconcile_dirty: Arc<AtomicBool>,
+    pub cloud_reconcile_dirty: Arc<AtomicBool>,
     pub occluded_suspend: Arc<AtomicBool>,
     /// 0 = Normal (focused & visible), 1 = LowUnfocused (>15s blur), 2 = Suspended (hidden/min/occluded)
     pub memory_tier: Arc<AtomicU8>,
@@ -186,6 +189,8 @@ impl AppState {
         let _ = app.emit("app:before-quit", ());
         crate::windows::destroy_mini_window(app);
         self.audio.flush_session_sync();
+        self.cloud_sync
+            .flush_on_quit_sync(std::time::Duration::from_secs(2));
         self.audio.stop();
         self.hotkeys.unregister_all();
         self.sources.yt_dlp.kill_all_sync();

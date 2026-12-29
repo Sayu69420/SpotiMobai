@@ -178,6 +178,34 @@ pub struct ExtractedPalette {
     pub is_dark: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomBackgroundMediaKind {
+    Image,
+    Gif,
+    Video,
+}
+
+impl Default for CustomBackgroundMediaKind {
+    fn default() -> Self {
+        Self::Image
+    }
+}
+
+pub fn infer_background_media_kind(file_name: Option<&str>) -> CustomBackgroundMediaKind {
+    let Some(name) = file_name else {
+        return CustomBackgroundMediaKind::Image;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
+        CustomBackgroundMediaKind::Video
+    } else if lower.ends_with(".gif") {
+        CustomBackgroundMediaKind::Gif
+    } else {
+        CustomBackgroundMediaKind::Image
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomBackgroundConfig {
@@ -185,6 +213,14 @@ pub struct CustomBackgroundConfig {
     pub enabled: bool,
     #[serde(default)]
     pub image_file_name: Option<String>,
+    #[serde(default)]
+    pub media_kind: CustomBackgroundMediaKind,
+    #[serde(default)]
+    pub poster_file_name: Option<String>,
+    #[serde(default = "unit_f64")]
+    pub playback_rate: f64,
+    #[serde(default = "default_true")]
+    pub pause_when_unfocused: bool,
     #[serde(default = "fifty")]
     pub position_x: f64,
     #[serde(default = "fifty")]
@@ -207,6 +243,7 @@ pub struct CustomBackgroundConfig {
     pub extracted_palette: Option<ExtractedPalette>,
 }
 
+fn unit_f64() -> f64 { 1.0 }
 fn fifty() -> f64 { 50.0 }
 fn hundred() -> f64 { 100.0 }
 fn thirty_five() -> f64 { 35.0 }
@@ -224,6 +261,10 @@ impl Default for CustomBackgroundConfig {
         Self {
             enabled: false,
             image_file_name: None,
+            media_kind: CustomBackgroundMediaKind::Image,
+            poster_file_name: None,
+            playback_rate: 1.0,
+            pause_when_unfocused: true,
             position_x: 50.0,
             position_y: 50.0,
             zoom: 100.0,

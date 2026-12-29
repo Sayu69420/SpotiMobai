@@ -3,6 +3,9 @@ use rusqlite::{params, OptionalExtension};
 use spotibai_core::Track;
 use crate::client::Database;
 use crate::error::DbResult;
+use crate::repos::sync_repo::{
+    clear_tombstone_conn, mark_dirty_if_sync_enabled_conn, record_tombstone_if_sync_enabled_conn,
+};
 
 #[derive(Clone)]
 pub struct SnapshotRepo {
@@ -89,6 +92,8 @@ impl TrackVolumeRepo {
                  ON CONFLICT(profile_id, track_identifier) DO UPDATE SET volume = excluded.volume, updated_at = excluded.updated_at",
                 params![pid, track_identifier, clamped, now],
             )?;
+            clear_tombstone_conn(c, &pid, "track_volume", track_identifier)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(())
         })
     }
@@ -100,6 +105,8 @@ impl TrackVolumeRepo {
                 "DELETE FROM track_volumes WHERE profile_id = ? AND track_identifier = ?",
                 params![pid, track_identifier],
             )?;
+            record_tombstone_if_sync_enabled_conn(c, &pid, "track_volume", track_identifier)?;
+            mark_dirty_if_sync_enabled_conn(c, &pid, "eq_and_meta")?;
             Ok(())
         })
     }

@@ -6,6 +6,9 @@ use spotibai_core::{
 };
 use crate::client::Database;
 use crate::error::DbResult;
+use crate::repos::sync_repo::{
+    clear_tombstone_conn, mark_dirty_if_sync_enabled_conn, record_tombstone_if_sync_enabled_conn,
+};
 
 pub fn parse_source(raw: &str) -> SearchSource {
     match raw {
@@ -137,6 +140,10 @@ impl FavoritesRepo {
             }
             let deleted = c.execute(&del_sql, p.as_slice())?;
             if deleted > 0 {
+                if track.source != SearchSource::Local {
+                    record_tombstone_if_sync_enabled_conn(c, &pid, "favorite", &canonical)?;
+                    mark_dirty_if_sync_enabled_conn(c, &pid, "favorites")?;
+                }
                 return Ok((false, None));
             }
             c.execute(
@@ -156,6 +163,10 @@ impl FavoritesRepo {
                     now
                 ],
             )?;
+            if track.source != SearchSource::Local {
+                clear_tombstone_conn(c, &pid, "favorite", &canonical)?;
+                mark_dirty_if_sync_enabled_conn(c, &pid, "favorites")?;
+            }
             let mut stored = track.clone();
             stored.identifier = canonical;
             Ok((true, Some(FavoriteEntry { track: stored, favorited_at: now })))
