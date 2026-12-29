@@ -131,11 +131,19 @@ function hydrateHomeCache(profileId = currentCacheProfileId): HomeLibraryCacheSn
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<HomeLibraryCacheSnapshot>;
     if (!parsed || typeof parsed !== 'object') return empty;
+    const rawStats = parsed.stats;
+    const safeStats =
+      rawStats &&
+      typeof rawStats === 'object' &&
+      Array.isArray((rawStats as ListeningStats).topTracks) &&
+      Array.isArray((rawStats as ListeningStats).topArtists)
+        ? rawStats
+        : null;
     return {
       history: Array.isArray(parsed.history) ? parsed.history : [],
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
-      stats: parsed.stats && typeof parsed.stats === 'object' ? parsed.stats : null,
+      stats: safeStats,
       discovery:
         parsed.discovery && typeof parsed.discovery === 'object' ? parsed.discovery : null,
     };

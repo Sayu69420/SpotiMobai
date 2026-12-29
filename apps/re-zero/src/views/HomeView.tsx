@@ -348,9 +348,14 @@ export const HomeView: React.FC = () => {
   const dailyMixScrollerRef = useRef<HTMLDivElement | null>(null);
   const [dailyMixTheme, setDailyMixTheme] = useState<PastelAccentTheme>(DEFAULT_PASTEL_THEME);
 
-  const dailyMix = discovery?.dailyMix ?? null;
-  const becauseYouListened = discovery?.becauseYouListened ?? null;
-  const rediscover = discovery?.rediscover ?? [];
+  const dailyMix =
+    discovery?.dailyMix && Array.isArray(discovery.dailyMix.tracks) ? discovery.dailyMix : null;
+  const becauseYouListened =
+    discovery?.becauseYouListened && Array.isArray(discovery.becauseYouListened.tracks)
+      ? discovery.becauseYouListened
+      : null;
+  const rediscover = Array.isArray(discovery?.rediscover) ? discovery.rediscover : [];
+  const safeTopTracks = stats && Array.isArray(stats.topTracks) ? stats.topTracks : [];
 
   const dailyMixFirstArtwork = dailyMix?.tracks[0]?.artworkUrl ?? null;
 
@@ -401,7 +406,7 @@ export const HomeView: React.FC = () => {
     history.length === 0 &&
     favorites.length === 0 &&
     playlists.length === 0 &&
-    (!stats || stats.topTracks.length === 0) &&
+    safeTopTracks.length === 0 &&
     (!dailyMix || dailyMix.tracks.length === 0);
 
   return (
@@ -647,7 +652,7 @@ export const HomeView: React.FC = () => {
         )}
 
         {/* 4. Top Played + Compact Listening Stats */}
-        {stats && stats.topTracks.length > 0 && (
+        {stats && safeTopTracks.length > 0 && (
           <CarouselSection
             title="Top Played"
             icon={<Flame size={15} strokeWidth={2.2} />}

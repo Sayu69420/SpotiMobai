@@ -227,6 +227,35 @@ export class LocalAudioEngine {
   private seekRestoreTimer: ReturnType<typeof setTimeout> | null = null;
   private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   private seekGainDimmed = false;
+  private positionListeners = new Set<(positionMs: number, durationMs: number) => void>();
+
+  subscribePosition(listener: (positionMs: number, durationMs: number) => void): () => void {
+    this.positionListeners.add(listener);
+    return () => {
+      this.positionListeners.delete(listener);
+    };
+  }
+
+  private notifyPositionListeners(posMs: number, durMs: number): void {
+    for (const listener of this.positionListeners) {
+      try {
+        listener(posMs, durMs);
+      } catch {
+        // Keep other listeners alive
+      }
+    }
+  }
+
+  isPositionBuffered(positionMs: number): boolean {
+    if (!Number.isFinite(positionMs) || positionMs < 0) return false;
+    const ranges = readBufferedRanges(this.decks ? this.decks[this.activeDeckId].el : null);
+    for (const [start, end] of ranges) {
+      if (positionMs + 50 >= start && positionMs - 50 <= end) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   private readonly boundContextStateChange = () => {
     this.handleContextStateChange();
@@ -769,6 +798,7 @@ export class LocalAudioEngine {
         }
         if (!this.lowPowerRenderBypass) {
           this.callbacks.onTimeUpdate?.(pos, dur);
+          this.notifyPositionListeners(pos, dur);
         }
         this.evaluateDeckTransitions(deck, pos, dur);
       },
@@ -827,6 +857,7 @@ export class LocalAudioEngine {
         this.callbacks.onBufferingChange?.(false);
         if (!this.lowPowerRenderBypass) {
           this.callbacks.onTimeUpdate?.(pos, dur);
+          this.notifyPositionListeners(pos, dur);
         }
         this.callbacks.onStateHint?.(el.paused ? 'paused' : 'playing');
       },
@@ -1672,6 +1703,7 @@ export class LocalAudioEngine {
     this.stop();
     this.clearIdleSuspend();
     this.detachDeviceRecoveryListeners();
+    this.positionListeners.clear();
     if (this.decks) {
       for (const deck of [this.decks.A, this.decks.B]) {
         deck.listenerAbort.abort();
@@ -1806,6 +1838,8 @@ export class LocalAudioEngine {
       active.el.currentTime = sec;
     }
     active.lastKnownPositionMs = Math.round(active.el.currentTime * 1000);
+    const durMs = Number.isFinite(active.el.duration) ? Math.round(active.el.duration * 1000) : 0;
+    this.notifyPositionListeners(active.lastKnownPositionMs, durMs);
     // Allow pre-buffer re-check if seeking back earlier in track
     if (
       Number.isFinite(active.el.duration) &&

@@ -49,6 +49,13 @@ const MOBILE_MODE_STORAGE_KEY = 'SpotiMobai-mobile-mode';
 export function detectMobileMode(): boolean {
   if (typeof window === 'undefined') return false;
   if (isNativeCapacitor()) return true;
+  if (
+    !('__TAURI_INTERNALS__' in window) &&
+    typeof navigator !== 'undefined' &&
+    /\bAndroid\b/i.test(navigator.userAgent || '')
+  ) {
+    return true;
+  }
   try {
     const params = new URLSearchParams(window.location.search);
     const flag = params.get('mobile');
