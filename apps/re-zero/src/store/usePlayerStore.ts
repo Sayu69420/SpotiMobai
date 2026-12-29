@@ -62,6 +62,7 @@ const DEFAULT_SPEED_FX: SpeedFxPrefs = {
 };
 
 let latestColorRequestId = 0;
+let pendingPastelTrack: Track | null | undefined = undefined;
 let lyricsAbortController: AbortController | null = null;
 let localQueueIdSeq = 0;
 let localSessionId = 0;
@@ -167,8 +168,44 @@ function makeLocalQueueId(): string {
   return `local-${++localQueueIdSeq}-${Date.now()}`;
 }
 
+function toCleanTrack(track: Track): Track {
+  const cleanDur =
+    typeof track.durationMs === 'number' && Number.isFinite(track.durationMs) && track.durationMs > 0
+      ? track.durationMs
+      : 0;
+  const cleanUri = typeof track.uri === 'string' && track.uri.trim().length > 0 ? track.uri.trim() : null;
+  const clean: Track = {
+    ...(track.queueItemId ? { queueItemId: track.queueItemId } : {}),
+    encoded: typeof track.encoded === 'string' ? track.encoded : '',
+    identifier: track.identifier,
+    title: track.title || 'Unknown Title',
+    author: track.author || 'Unknown Artist',
+    durationMs: cleanDur,
+    isStream: Boolean(track.isStream),
+    isSeekable: Boolean(track.isSeekable),
+    uri: cleanUri,
+    artworkUrl: typeof track.artworkUrl === 'string' && track.artworkUrl.trim().length > 0 ? track.artworkUrl.trim() : null,
+    source: track.source,
+    ...(track.isrc !== undefined ? { isrc: track.isrc } : {}),
+    ...(track.album !== undefined ? { album: track.album } : {}),
+    ...(track.artistBrowseId !== undefined ? { artistBrowseId: track.artistBrowseId } : {}),
+    ...(track.localPath !== undefined ? { localPath: track.localPath } : {}),
+    ...(track.requester !== undefined ? { requester: track.requester } : {}),
+    ...(track.loudnessDb !== undefined ? { loudnessDb: track.loudnessDb } : {}),
+    ...(track.replayGainDb !== undefined ? { replayGainDb: track.replayGainDb } : {}),
+  };
+  return clean;
+}
+
 function withQueueItemId(track: Track): Track {
-  return track.queueItemId ? track : { ...track, queueItemId: makeLocalQueueId() };
+  const clean = toCleanTrack(track);
+  const normalized =
+    clean.isStream && (clean.durationMs > 0 || clean.source !== 'youtube')
+      ? { ...clean, isStream: false, isSeekable: true }
+      : clean;
+  return normalized.queueItemId
+    ? normalized
+    : { ...normalized, queueItemId: makeLocalQueueId() };
 }
 
 function sumDuration(tracks: Track[]): number {
@@ -196,6 +233,7 @@ interface PlayerStoreState {
   displayPositionMs: number;
   isScrubbing: boolean;
   scrubPositionMs: number;
+  lastSeekAt: number;
 
   pastelTheme: PastelAccentTheme;
   pastelArtworkKey: string | null;
@@ -205,6 +243,7 @@ interface PlayerStoreState {
   lyricsTrackKey: string | null;
 
   setBridgeConnected: (connected: boolean) => void;
+  reconcileFromNativeEngine: (player: PlayerState, queue: QueueState) => void;
   setAutoplay: (enabled: boolean) => void;
   hydrateSpeedFx: (prefs: SpeedFxPrefs) => void;
   setSpeedFx: (patch: Partial<SpeedFxPrefs>) => Promise<void>;
@@ -213,6 +252,7 @@ interface PlayerStoreState {
   handleRemoteCommand: (cmd: RemoteCommandPayload) => Promise<void>;
   restoreSavedSession: () => Promise<void>;
   flushOnClose: () => void;
+  prepareForProfileSwitch: (options?: { skipPersist?: boolean }) => Promise<void>;
   tickPosition: () => void;
   syncPositionNow: () => void;
 
@@ -256,6 +296,8 @@ interface PlayerStoreState {
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   let pendingSeekLock: { targetMs: number; expiresAt: number } | null = null;
+  let lastZustandPosCommitAt = 0;
+  let advancingSessionId: number | null = null;
 
   const pushSyncToBridge = (player: PlayerState, queue: QueueState, force = false) => {
     if (!socketClient.isConnected()) return;
@@ -266,6 +308,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   };
 
   const refreshPastelForTrack = (track: Track | null) => {
+    const ui = useUiStore.getState();
+    const docHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (ui.isLowPowerMode || docHidden) {
+      pendingPastelTrack = track;
+      return;
+    }
+    pendingPastelTrack = undefined;
     const rawArt = track?.artworkUrl ?? null;
     const resolvedArt = resolveArtworkUrl(rawArt, apiClient.getBaseUrl(), apiClient.getToken());
     const key = resolvedArt ?? '__default__';
@@ -453,6 +502,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
   const startLocalTrack = async (track: Track, nextUpcoming: Track[], nextPrevious: Track[]) => {
     const sessionId = ++localSessionId;
+    advancingSessionId = null;
     pendingSeekLock = null;
     prebufferedTarget = null;
     pendingAutoplayFetch = null;
@@ -512,71 +562,82 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   };
 
   const advanceLocalQueue = async (expectedSessionId?: number) => {
+    const targetSession = expectedSessionId ?? localSessionId;
     if (expectedSessionId !== undefined && expectedSessionId !== localSessionId) {
       return;
     }
-    const { player, queue } = get();
-    const current = queue.current ?? player.currentTrack;
-
-    if (current && player.loop === 'track') {
-      await startLocalTrack(current, queue.upcoming, queue.previous);
+    if (advancingSessionId === targetSession) {
       return;
     }
+    advancingSessionId = targetSession;
+    try {
+      const { player, queue } = get();
+      const current = queue.current ?? player.currentTrack;
 
-    const upcoming = [...queue.upcoming];
-    let previous = [...queue.previous];
-    if (current) {
-      previous = [current, ...previous].slice(0, 50);
-    }
-
-    if (upcoming.length === 0 && current && player.loop === 'queue') {
-      const loopOrder = [...previous].reverse();
-      const first = loopOrder.shift();
-      if (first) {
-        await startLocalTrack(first, loopOrder, []);
+      if (current && player.loop === 'track') {
+        await startLocalTrack(current, queue.upcoming, queue.previous);
         return;
       }
-    }
 
-    const nextTrack = upcoming.shift();
-    if (!nextTrack) {
-      if (current && player.autoplay) {
-        const sessionAtStart = localSessionId;
-        const related = await fetchNextAutoplayTrack(current, sessionAtStart);
-        if (sessionAtStart !== localSessionId) return;
-        if (related) {
-          await startLocalTrack(related, [], previous);
+      const upcoming = [...queue.upcoming];
+      let previous = [...queue.previous];
+      if (current) {
+        previous = [current, ...previous].slice(0, 50);
+      }
+
+      if (upcoming.length === 0 && current && player.loop === 'queue') {
+        const loopOrder = [...previous].reverse();
+        const first = loopOrder.shift();
+        if (first) {
+          await startLocalTrack(first, loopOrder, []);
           return;
         }
       }
 
-      const endedSid = localSessionId;
-      ++localSessionId;
-      prebufferedTarget = null;
-      pendingAutoplayFetch = null;
-      localAudioEngine.stop();
-      dispatchMachine(
-        { type: 'ENDED', sessionId: endedSid },
-        {
-          currentTrack: null,
-          positionMs: 0,
-          durationMs: 0,
-          queueLength: 0,
-        },
-        {
-          ...queue,
-          current: null,
-          upcoming: [],
-          previous,
-          totalDurationMs: 0,
-          stateVersion: queue.stateVersion + 1,
-        },
-        true,
-      );
-      return;
-    }
+      const nextTrack = upcoming.shift();
+      if (!nextTrack) {
+        if (current && player.autoplay) {
+          const sessionAtStart = localSessionId;
+          const related = await fetchNextAutoplayTrack(current, sessionAtStart);
+          if (sessionAtStart !== localSessionId) return;
+          if (related) {
+            await startLocalTrack(related, [], previous);
+            return;
+          }
+        }
 
-    await startLocalTrack(nextTrack, upcoming, previous);
+        const endedSid = localSessionId;
+        ++localSessionId;
+        prebufferedTarget = null;
+        pendingAutoplayFetch = null;
+        localAudioEngine.stop();
+        dispatchMachine(
+          { type: 'ENDED', sessionId: endedSid },
+          {
+            currentTrack: null,
+            positionMs: 0,
+            durationMs: 0,
+            queueLength: 0,
+          },
+          {
+            ...queue,
+            current: null,
+            upcoming: [],
+            previous,
+            totalDurationMs: 0,
+            stateVersion: queue.stateVersion + 1,
+          },
+          true,
+        );
+        return;
+      }
+
+      await startLocalTrack(nextTrack, upcoming, previous);
+    } finally {
+      if (advancingSessionId === targetSession) {
+        advancingSessionId = null;
+      }
+    }
   };
 
   const handleNeedNextLocalTrack = () => {
@@ -742,15 +803,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         sessionId: localSessionId,
       });
       if (nextMachine === state.machine) return;
+      const trackHydrated =
+        nextMachine.currentTrack !== state.machine.currentTrack && nextMachine.currentTrack !== null;
+      const statusChanged = nextMachine.status !== state.machine.status;
+      const durChanged = Math.abs(nextMachine.durationMs - state.player.durationMs) >= 500;
+      const now = Date.now();
+      const shouldCommitStore =
+        trackHydrated || statusChanged || durChanged || now - lastZustandPosCommitAt >= 5000;
+
+      if (!shouldCommitStore) {
+        // Keep session persistence fed without waking Zustand/React subscribers at 4 Hz
+        if (state.bridgeConnected && nextMachine.status === 'playing') {
+          sessionPersistence.notifyPeriodic(buildCurrentSessionSnapshot());
+        }
+        return;
+      }
+
+      lastZustandPosCommitAt = now;
       const updated: PlayerState = {
         ...state.player,
+        ...(trackHydrated ? { currentTrack: nextMachine.currentTrack } : {}),
         positionMs: nextMachine.positionMs,
         durationMs: nextMachine.durationMs,
-        timestamp: Date.now(),
+        timestamp: now,
       };
+      const updatedQueue =
+        trackHydrated && state.queue.current && nextMachine.currentTrack
+          ? { ...state.queue, current: nextMachine.currentTrack }
+          : state.queue;
       set({
         machine: nextMachine,
         player: updated,
+        ...(updatedQueue !== state.queue ? { queue: updatedQueue } : {}),
         ...(state.isScrubbing ? {} : { displayPositionMs: nextMachine.positionMs }),
       });
       pushSyncToBridge(updated, state.queue, false);
@@ -823,6 +907,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     displayPositionMs: 0,
     isScrubbing: false,
     scrubPositionMs: 0,
+    lastSeekAt: 0,
 
     pastelTheme: DEFAULT_PASTEL_THEME,
     pastelArtworkKey: '__default__',
@@ -834,7 +919,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     setAutoplay: (enabled) => {
       const lp = get().player;
       if (lp.autoplay === enabled) return;
-      commitState({ ...lp, autoplay: enabled });
+      commitState({ ...lp, autoplay: enabled }, undefined, true);
     },
 
     hydrateSpeedFx: (prefs) => {
@@ -1002,8 +1087,112 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
+    prepareForProfileSwitch: async (options = {}) => {
+      // 1. Cancel any pending queue pre-resolves or autoplay fetches for the outgoing profile
+      cancelPendingQueuePreResolve();
+      pendingAutoplayFetch = null;
+      prebufferedTarget = null;
+      pendingSeekLock = null;
+
+      // 2. Flush outgoing profile's exact listened time & session snapshot BEFORE swapping active profile
+      if (!options.skipPersist && get().bridgeConnected) {
+        const listeningCommit = listeningTracker.flush(true);
+        const snapshot = buildCurrentSessionSnapshot();
+        await Promise.allSettled([
+          listeningCommit
+            ? apiClient.commitListeningSession(listeningCommit)
+            : Promise.resolve(),
+          apiClient.savePlaybackSession(snapshot),
+        ]);
+      } else {
+        listeningTracker.flush(true);
+      }
+
+      // 3. Stop audio engine cleanly, reset state machine to idle (clears Windows SMTC),
+      //    and allow restoreSavedSession() to hydrate the incoming profile paused at its timestamp.
+      localSessionId += 1;
+      advancingSessionId = null;
+      localAudioEngine.stop();
+      sessionRestoredOnce = false;
+      const nextMachine = transitionPlayerMachine(get().machine, { type: 'STOP' });
+      const idlePlayer: PlayerState = {
+        ...createInitialPlayer(),
+        connected: get().bridgeConnected,
+        volume: get().player.volume,
+        stateVersion: get().player.stateVersion + 1,
+        timestamp: Date.now(),
+      };
+      const emptyQueue: QueueState = {
+        current: null,
+        upcoming: [],
+        previous: [],
+        totalDurationMs: 0,
+        stateVersion: get().queue.stateVersion + 1,
+      };
+      set({
+        machine: nextMachine,
+        player: idlePlayer,
+        queue: emptyQueue,
+        displayPositionMs: 0,
+        isScrubbing: false,
+        scrubPositionMs: 0,
+        lyrics: null,
+        lyricsLoading: false,
+        lyricsTrackKey: null,
+      });
+      get().syncTray();
+    },
+
     setBridgeConnected: (connected) => {
       set({ bridgeConnected: connected });
+      get().syncTray();
+    },
+
+    reconcileFromNativeEngine: (player, queue) => {
+      const cur = get();
+      const sid = ++localSessionId;
+      advancingSessionId = null;
+      let nextMachine = cur.machine;
+      if (!player.currentTrack || player.status === 'idle') {
+        nextMachine = transitionPlayerMachine(nextMachine, { type: 'STOP' });
+      } else {
+        nextMachine = transitionPlayerMachine(nextMachine, {
+          type: 'LOAD_TRACK',
+          track: player.currentTrack,
+          sessionId: sid,
+        });
+        if (player.status === 'paused' || player.paused) {
+          nextMachine = transitionPlayerMachine(nextMachine, {
+            type: 'PAUSE',
+            sessionId: sid,
+          });
+        } else if (player.status === 'playing' || player.playing) {
+          nextMachine = transitionPlayerMachine(nextMachine, {
+            type: 'PLAYING',
+            sessionId: sid,
+          });
+        }
+        nextMachine = transitionPlayerMachine(nextMachine, {
+          type: 'TIME_UPDATE',
+          positionMs: player.positionMs ?? 0,
+          durationMs: player.durationMs ?? player.currentTrack.durationMs ?? 0,
+          sessionId: sid,
+        });
+      }
+      set({
+        machine: nextMachine,
+        player: {
+          ...cur.player,
+          ...player,
+          filters: player.filters ?? cur.player.filters,
+        },
+        queue: {
+          ...cur.queue,
+          ...queue,
+        },
+        displayPositionMs: player.positionMs ?? cur.displayPositionMs,
+      });
+      refreshPastelForTrack(player.currentTrack);
       get().syncTray();
     },
 
@@ -1048,6 +1237,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     syncPositionNow: () => {
+      if (pendingPastelTrack !== undefined) {
+        const deferred = pendingPastelTrack;
+        pendingPastelTrack = undefined;
+        refreshPastelForTrack(deferred);
+      }
       const { isScrubbing, player } = get();
       if (isScrubbing) return;
       const pos = localAudioEngine.getPositionMs();
@@ -1151,6 +1345,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     stopPlayback: async () => {
       ++localSessionId;
+      advancingSessionId = null;
       pendingSeekLock = null;
       prebufferedTarget = null;
       cancelPendingQueuePreResolve();
@@ -1197,10 +1392,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     seekTo: async (positionMs) => {
       const clamped = Math.max(0, Math.round(positionMs));
-      pendingSeekLock = { targetMs: clamped, expiresAt: Date.now() + 450 };
+      const now = Date.now();
+      pendingSeekLock = { targetMs: clamped, expiresAt: now + 450 };
+      lastZustandPosCommitAt = now;
       listeningTracker.onSeek();
       localAudioEngine.seek(clamped);
-      set({ isScrubbing: false, displayPositionMs: clamped, scrubPositionMs: clamped });
+      set({
+        isScrubbing: false,
+        displayPositionMs: clamped,
+        scrubPositionMs: clamped,
+        lastSeekAt: now,
+      });
       dispatchMachine(
         { type: 'SEEK', positionMs: clamped, sessionId: localSessionId },
         undefined,
@@ -1340,10 +1542,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     playTrack: async (track, mode = 'now') => {
-      const withId = withQueueItemId({ ...track, queueItemId: makeLocalQueueId() });
+      const clean = toCleanTrack(track);
+      const withId = withQueueItemId({ ...clean, queueItemId: makeLocalQueueId() });
       const { queue, player } = get();
       const activeCurrent = queue.current ?? player.currentTrack;
-      const cleanTitle = sanitizeTrackTitle(track.title, track.author);
+      const cleanTitle = sanitizeTrackTitle(clean.title, clean.author);
 
       if (mode === 'now' || !activeCurrent) {
         const prev = activeCurrent ? [activeCurrent, ...queue.previous] : queue.previous;
@@ -1398,7 +1601,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     playTracks: async (tracks, mode = 'now') => {
       if (tracks.length === 0) return false;
-      const items = tracks.map((t) => withQueueItemId({ ...t, queueItemId: makeLocalQueueId() }));
+      const items = tracks.map((t) =>
+        withQueueItemId({ ...toCleanTrack(t), queueItemId: makeLocalQueueId() }),
+      );
       const { queue, player } = get();
       const activeCurrent = queue.current ?? player.currentTrack;
       if (mode === 'now' || !activeCurrent) {
@@ -1450,7 +1655,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     playPlaylist: async (playlistId, options = {}) => {
       try {
         const playlist = await apiClient.getPlaylist(playlistId);
-        let tracks: Track[] = [...playlist.tracks];
+        let tracks: Track[] = playlist.tracks.map(toCleanTrack);
         if (options.shuffle) {
           for (let i = tracks.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));

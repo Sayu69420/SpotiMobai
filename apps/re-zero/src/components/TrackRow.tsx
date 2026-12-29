@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle2,
+  Check,
   Download,
   Heart,
   ListEnd,
@@ -17,11 +17,7 @@ import {
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
-import {
-  findOfflineEntry,
-  isTrackDownloading,
-  useLibraryStore,
-} from '@/store/useLibraryStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
@@ -39,7 +35,47 @@ interface TrackRowProps {
   subtitleExtra?: string;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+const AddToPlaylistMenu: React.FC<{
+  track: Track;
+  onClose: () => void;
+}> = ({ track, onClose }) => {
+  const playlists = useLibraryStore((s) => s.playlists);
+  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
+
+  return (
+    <div className="rz-panel absolute right-0 top-[calc(100%+4px)] z-40 w-52 rounded-2xl p-1.5 text-[12.5px]">
+      <p className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
+        Add to Playlist
+      </p>
+      {playlists.length === 0 ? (
+        <p className="px-2.5 py-2 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+          No playlists yet — create one in Library.
+        </p>
+      ) : (
+        <div className="rz-scroll max-h-48 overflow-y-auto">
+          {playlists.map((pl) => (
+            <button
+              key={pl.id}
+              type="button"
+              onClick={() => {
+                onClose();
+                void addTrackToPlaylist(pl.id, track);
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[#111111] transition hover:bg-black/[0.05] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+            >
+              <span className="truncate font-medium">{pl.name}</span>
+              <span className="shrink-0 text-[11px] text-[#6E6E73] dark:text-[#98989F]">
+                {pl.trackCount}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const TrackRowInner: React.FC<TrackRowProps> = ({
   track,
   index,
   isCurrent = false,
@@ -56,16 +92,19 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const isFavorited = useLibraryStore((s) => Boolean(s.favoriteIds[track.identifier]));
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
-  const isDownloaded = useLibraryStore((s) => Boolean(findOfflineEntry(s.offlineById, track)));
-  const isDownloading = useLibraryStore((s) => isTrackDownloading(s.downloadingIds, track));
+  const offlineEntry = useLibraryStore(
+    (s) => s.offlineById[track.identifier] ?? (track.uri ? s.offlineById[track.uri] : undefined),
+  );
+  const isDownloading = useLibraryStore((s) =>
+    Boolean(
+      s.downloadingIds[track.identifier] || (track.uri && s.downloadingIds[track.uri]),
+    ),
+  );
   const downloadTrack = useLibraryStore((s) => s.downloadTrack);
-  const playlists = useLibraryStore((s) => s.playlists);
-  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
+  const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
+  const isLocalTrack = track.source === 'local' || Boolean(track.localPath);
   const openTrackContextMenu = useUiStore((s) => s.openTrackContextMenu);
   const pushRoute = useUiStore((s) => s.pushRoute);
-  const pushToast = useUiStore((s) => s.pushToast);
-
-  const canDownload = track.source !== 'local' && !track.isStream;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -149,6 +188,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           alt={displayTitle}
           className="h-full w-full"
           iconSize={18}
+          sizeHint="thumb"
         />
         <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
           <Play size={16} fill="currentColor" className="translate-x-[1px]" />
@@ -230,47 +270,19 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           </button>
 
           {menuOpen && (
-            <div className="rz-panel absolute right-0 top-[calc(100%+4px)] z-40 w-52 rounded-2xl p-1.5 text-[12.5px]">
-              <p className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
-                Add to Playlist
-              </p>
-              {playlists.length === 0 ? (
-                <p className="px-2.5 py-2 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                  No playlists yet — create one in Library.
-                </p>
-              ) : (
-                <div className="rz-scroll max-h-48 overflow-y-auto">
-                  {playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void addTrackToPlaylist(pl.id, track);
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[#111111] transition hover:bg-black/[0.05] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
-                    >
-                      <span className="truncate font-medium">{pl.name}</span>
-                      <span className="shrink-0 text-[11px] text-[#6E6E73] dark:text-[#98989F]">
-                        {pl.trackCount}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <AddToPlaylistMenu track={track} onClose={() => setMenuOpen(false)} />
           )}
         </div>
 
-        {/* Offline Download button (mobile) */}
-        {canDownload && (
+        {/* Offline Download toggle */}
+        {!isLocalTrack && (
           <button
             type="button"
             disabled={isDownloading}
             onClick={(e) => {
               e.stopPropagation();
-              if (isDownloaded) {
-                pushToast('info', 'Saved for offline — manage in Library → Offline');
+              if (offlineEntry) {
+                void removeOfflineTrack(offlineEntry.cacheKey, displayTitle);
               } else {
                 void downloadTrack(track);
               }
@@ -278,31 +290,31 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             title={
               isDownloading
                 ? 'Downloading for offline…'
-                : isDownloaded
-                  ? 'Saved for offline'
-                  : 'Download for offline'
+                : offlineEntry
+                  ? 'Downloaded offline (click to remove)'
+                  : 'Download for offline playback'
             }
             aria-label={
               isDownloading
-                ? 'Downloading for offline'
-                : isDownloaded
-                  ? 'Saved for offline'
+                ? 'Downloading'
+                : offlineEntry
+                  ? 'Remove offline download'
                   : 'Download for offline'
             }
             className={`rz-offline-dl-btn flex h-8 w-8 items-center justify-center rounded-full transition ${
-              isDownloading
-                ? 'opacity-100 bg-emerald-500/12 text-emerald-500'
-                : isDownloaded
-                  ? 'opacity-100 bg-emerald-500/12 text-emerald-500'
+              offlineEntry
+                ? 'text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400'
+                : isDownloading
+                  ? 'text-sky-500 opacity-100'
                   : 'text-[#6E6E73] opacity-0 hover:bg-black/[0.06] hover:text-[#111111] group-hover:opacity-100 focus:opacity-100 dark:text-[#98989F] dark:hover:bg-white/[0.1] dark:hover:text-white'
             }`}
           >
             {isDownloading ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : isDownloaded ? (
-              <CheckCircle2 size={15} />
+              <Loader2 size={14} className="animate-spin" />
+            ) : offlineEntry ? (
+              <Check size={14} />
             ) : (
-              <Download size={15} />
+              <Download size={14} />
             )}
           </button>
         )}
@@ -344,3 +356,5 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     </div>
   );
 };
+
+export const TrackRow = React.memo(TrackRowInner);

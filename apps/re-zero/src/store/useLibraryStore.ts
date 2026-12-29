@@ -1,17 +1,16 @@
 import { create } from 'zustand';
-import {
-  getEquivalentTrackIds,
-  type CachedTrackEntry,
-  type DailyMix,
-  type DiscoveryHomeResponse,
-  type FavoriteEntry,
-  type HistoryEntry,
-  type LibraryUpdateKind,
-  type ListeningStats,
-  type LocalAudioFile,
-  type Playlist,
-  type PlaylistSummary,
-  type Track,
+import type {
+  CachedTrackEntry,
+  DailyMix,
+  DiscoveryHomeResponse,
+  FavoriteEntry,
+  HistoryEntry,
+  LibraryUpdateKind,
+  ListeningStats,
+  LocalAudioFile,
+  Playlist,
+  PlaylistSummary,
+  Track,
 } from '@kaijin-re-zero/shared';
 import { apiClient } from '@/lib/apiClient';
 import { useUiStore } from './useUiStore';
@@ -41,6 +40,7 @@ interface LibraryState {
   refreshingDailyMix: boolean;
 
   fetchAll: () => Promise<void>;
+  resetForProfile: (profileId: string) => void;
   handleLibraryUpdate: (kind: LibraryUpdateKind) => Promise<void>;
   fetchHistory: () => Promise<void>;
   fetchStats: () => Promise<void>;
@@ -49,9 +49,6 @@ interface LibraryState {
   fetchPlaylistDetail: (id: string) => Promise<Playlist | null>;
   fetchLocalFiles: (q?: string) => Promise<void>;
   fetchCachedTracks: () => Promise<void>;
-  downloadTrack: (track: Track) => Promise<boolean>;
-  removeOfflineTrack: (trackOrKey: Track | string) => Promise<boolean>;
-  clearAllOfflineTracks: () => Promise<boolean>;
   clearListeningHistory: () => Promise<boolean>;
   rescanLocalFiles: () => Promise<void>;
   fetchDiscovery: () => Promise<void>;
@@ -73,9 +70,20 @@ interface LibraryState {
   ) => Promise<boolean>;
   importPlaylist: (url: string, name?: string) => Promise<Playlist | null>;
   dismissTrack: (track: Track) => Promise<boolean>;
+
+  findOfflineEntry: (track: Pick<Track, 'identifier' | 'uri'>) => CachedTrackEntry | null;
+  isTrackDownloading: (track: Pick<Track, 'identifier' | 'uri'>) => boolean;
+  downloadTrack: (track: Track) => Promise<boolean>;
+  removeOfflineTrack: (cacheKey: string, title?: string) => Promise<boolean>;
+  clearAllOfflineTracks: () => Promise<boolean>;
 }
 
-const HOME_CACHE_STORAGE_KEY = 'SpotiMobai-home-cache-v1';
+const HOME_CACHE_STORAGE_PREFIX = 'spotibai-home-cache-v2:';
+let currentCacheProfileId = 'default';
+
+function getHomeCacheStorageKey(profileId = currentCacheProfileId): string {
+  return `${HOME_CACHE_STORAGE_PREFIX}${profileId}`;
+}
 
 interface HomeLibraryCacheSnapshot {
   history: HistoryEntry[];
@@ -93,48 +101,21 @@ function toFavoriteMap(items: FavoriteEntry[]): Record<string, true> {
   return map;
 }
 
-function toOfflineMap(tracks: CachedTrackEntry[]): Record<string, CachedTrackEntry> {
+function toOfflineMap(items: CachedTrackEntry[]): Record<string, CachedTrackEntry> {
   const map: Record<string, CachedTrackEntry> = {};
-  for (const entry of tracks) {
-    map[entry.cacheKey] = entry;
-    for (const variant of getEquivalentTrackIds(entry.identifier)) {
-      map[variant] = entry;
-    }
-    if (entry.uri) {
-      map[entry.uri] = entry;
+  for (const entry of items) {
+    if (entry.identifier) map[entry.identifier] = entry;
+    if (entry.uri) map[entry.uri] = entry;
+    if (entry.cacheKey) {
+      map[entry.cacheKey] = entry;
+      const base = entry.cacheKey.split('::')[0];
+      if (base) map[base] = entry;
     }
   }
   return map;
 }
 
-export function findOfflineEntry(
-  offlineById: Record<string, CachedTrackEntry>,
-  track: Pick<Track, 'identifier' | 'uri'> | null | undefined,
-): CachedTrackEntry | null {
-  if (!track) return null;
-  for (const variant of getEquivalentTrackIds(track.identifier)) {
-    const hit = offlineById[variant];
-    if (hit) return hit;
-  }
-  if (track.uri && offlineById[track.uri]) {
-    return offlineById[track.uri];
-  }
-  return null;
-}
-
-export function isTrackDownloading(
-  downloadingIds: Record<string, true>,
-  track: Pick<Track, 'identifier' | 'uri'> | null | undefined,
-): boolean {
-  if (!track) return false;
-  for (const variant of getEquivalentTrackIds(track.identifier)) {
-    if (downloadingIds[variant]) return true;
-  }
-  if (track.uri && downloadingIds[track.uri]) return true;
-  return false;
-}
-
-function hydrateHomeCache(): HomeLibraryCacheSnapshot {
+function hydrateHomeCache(profileId = currentCacheProfileId): HomeLibraryCacheSnapshot {
   const empty: HomeLibraryCacheSnapshot = {
     history: [],
     favorites: [],
@@ -146,7 +127,7 @@ function hydrateHomeCache(): HomeLibraryCacheSnapshot {
     return empty;
   }
   try {
-    const raw = window.localStorage.getItem(HOME_CACHE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getHomeCacheStorageKey(profileId));
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<HomeLibraryCacheSnapshot>;
     if (!parsed || typeof parsed !== 'object') return empty;
@@ -163,10 +144,9 @@ function hydrateHomeCache(): HomeLibraryCacheSnapshot {
   }
 }
 
-function persistHomeCache(state: Pick<
-  LibraryState,
-  'history' | 'favorites' | 'playlists' | 'stats' | 'discovery'
->): void {
+function persistHomeCache(
+  state: Pick<LibraryState, 'history' | 'favorites' | 'playlists' | 'stats' | 'discovery'>,
+): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     const snapshot: HomeLibraryCacheSnapshot = {
@@ -176,7 +156,7 @@ function persistHomeCache(state: Pick<
       stats: state.stats,
       discovery: state.discovery,
     };
-    window.localStorage.setItem(HOME_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(getHomeCacheStorageKey(), JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota or serialization errors
   }
@@ -218,6 +198,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       get().fetchCachedTracks(),
       get().fetchDiscovery(),
     ]);
+  },
+
+  resetForProfile: (profileId: string) => {
+    currentCacheProfileId = profileId || 'default';
+    const cached = hydrateHomeCache(currentCacheProfileId);
+    set({
+      history: cached.history,
+      favorites: cached.favorites,
+      favoriteIds: toFavoriteMap(cached.favorites),
+      playlists: cached.playlists,
+      selectedPlaylist: null,
+      stats: cached.stats,
+      discovery: cached.discovery,
+    });
   },
 
   handleLibraryUpdate: async (kind) => {
@@ -321,131 +315,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ loadingCachedTracks: true });
     try {
       const res = await apiClient.getCachedTracks();
-      set({
-        cachedTracks: res.tracks,
-        offlineById: toOfflineMap(res.tracks),
-      });
+      set({ cachedTracks: res.tracks, offlineById: toOfflineMap(res.tracks) });
     } catch {
       // Non-fatal
     } finally {
       set({ loadingCachedTracks: false });
-    }
-  },
-
-  downloadTrack: async (track) => {
-    if (track.source === 'local' || track.localPath) {
-      useUiStore.getState().pushToast('info', 'This track is already stored locally on your device.');
-      return false;
-    }
-    if (track.isStream) {
-      useUiStore.getState().pushToast('info', 'Live streams cannot be downloaded for offline playback.');
-      return false;
-    }
-    if (isTrackDownloading(get().downloadingIds, track)) {
-      return false;
-    }
-    if (findOfflineEntry(get().offlineById, track)) {
-      useUiStore.getState().pushToast('info', `"${track.title}" is already saved for offline playback.`);
-      return true;
-    }
-
-    const keys = Array.from(
-      new Set([
-        ...getEquivalentTrackIds(track.identifier),
-        ...(track.uri ? [track.uri] : []),
-      ]),
-    );
-
-    set((state) => {
-      const next = { ...state.downloadingIds };
-      for (const k of keys) next[k] = true;
-      return { downloadingIds: next };
-    });
-
-    try {
-      const saved = await apiClient.downloadTrackOffline(track);
-      set((state) => {
-        const nextTracks = [
-          saved,
-          ...state.cachedTracks.filter((t) => t.cacheKey !== saved.cacheKey),
-        ];
-        return {
-          cachedTracks: nextTracks,
-          offlineById: toOfflineMap(nextTracks),
-        };
-      });
-      useUiStore
-        .getState()
-        .pushToast('success', `Downloaded "${track.title}" for offline playback`);
-      return true;
-    } catch (err) {
-      useUiStore
-        .getState()
-        .pushToast(
-          'error',
-          err instanceof Error ? err.message : `Could not download "${track.title}"`,
-        );
-      return false;
-    } finally {
-      set((state) => {
-        const next = { ...state.downloadingIds };
-        for (const k of keys) delete next[k];
-        return { downloadingIds: next };
-      });
-    }
-  },
-
-  removeOfflineTrack: async (trackOrKey) => {
-    const existing =
-      typeof trackOrKey === 'string'
-        ? get().cachedTracks.find(
-            (t) => t.cacheKey === trackOrKey || t.identifier === trackOrKey,
-          ) ?? null
-        : findOfflineEntry(get().offlineById, trackOrKey);
-
-    const key =
-      existing?.cacheKey ??
-      (typeof trackOrKey === 'string' ? trackOrKey : trackOrKey.identifier);
-
-    try {
-      await apiClient.deleteOfflineTrack(key);
-      set((state) => {
-        const nextTracks = state.cachedTracks.filter(
-          (t) => t.cacheKey !== key && t.identifier !== key,
-        );
-        return {
-          cachedTracks: nextTracks,
-          offlineById: toOfflineMap(nextTracks),
-        };
-      });
-      const label = existing?.title ?? (typeof trackOrKey === 'string' ? 'Track' : trackOrKey.title);
-      useUiStore.getState().pushToast('info', `Removed "${label}" from offline downloads`);
-      return true;
-    } catch (err) {
-      useUiStore
-        .getState()
-        .pushToast(
-          'error',
-          err instanceof Error ? err.message : 'Could not remove offline download',
-        );
-      return false;
-    }
-  },
-
-  clearAllOfflineTracks: async () => {
-    try {
-      await apiClient.clearOfflineTracks();
-      set({ cachedTracks: [], offlineById: {} });
-      useUiStore.getState().pushToast('info', 'Cleared all offline downloads');
-      return true;
-    } catch (err) {
-      useUiStore
-        .getState()
-        .pushToast(
-          'error',
-          err instanceof Error ? err.message : 'Could not clear offline downloads',
-        );
-      return false;
     }
   },
 
@@ -455,7 +329,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({ history: [], discovery: null });
       if (typeof window !== 'undefined' && window.localStorage) {
         try {
-          window.localStorage.removeItem(HOME_CACHE_STORAGE_KEY);
+          window.localStorage.removeItem(getHomeCacheStorageKey());
         } catch {
           // Ignore storage error
         }
@@ -773,6 +647,106 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       return true;
     } catch {
       useUiStore.getState().pushToast('warning', 'Removed locally (bridge offline)');
+      return false;
+    }
+  },
+
+  findOfflineEntry: (track) => {
+    const map = get().offlineById;
+    if (track.identifier && map[track.identifier]) return map[track.identifier];
+    if (track.uri && map[track.uri]) return map[track.uri];
+    return null;
+  },
+
+  isTrackDownloading: (track) => {
+    const dl = get().downloadingIds;
+    return Boolean(
+      (track.identifier && dl[track.identifier]) || (track.uri && dl[track.uri]),
+    );
+  },
+
+  downloadTrack: async (track) => {
+    if (track.source === 'local' || track.localPath) {
+      useUiStore.getState().pushToast('info', 'Local audio files are already available offline');
+      return true;
+    }
+    if (get().findOfflineEntry(track)) {
+      useUiStore.getState().pushToast('info', `"${track.title}" is already saved offline`);
+      return true;
+    }
+    const idKey = track.identifier || track.uri || track.title;
+    if (get().downloadingIds[idKey]) return false;
+
+    set((state) => ({
+      downloadingIds: { ...state.downloadingIds, [idKey]: true },
+    }));
+    try {
+      const res = await apiClient.downloadTrackOffline(track);
+      if (!res?.ok) {
+        throw new Error(res?.error || 'Offline download failed');
+      }
+      await get().fetchCachedTracks();
+      useUiStore
+        .getState()
+        .pushToast(
+          'success',
+          res.alreadyCached
+            ? `"${track.title}" is already saved offline`
+            : `Downloaded "${track.title}" for offline playback`,
+        );
+      return true;
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(
+          'error',
+          err instanceof Error ? err.message : `Could not download "${track.title}"`,
+        );
+      return false;
+    } finally {
+      set((state) => {
+        const next = { ...state.downloadingIds };
+        delete next[idKey];
+        return { downloadingIds: next };
+      });
+    }
+  },
+
+  removeOfflineTrack: async (cacheKey, title) => {
+    try {
+      await apiClient.deleteOfflineTrack(cacheKey);
+      await get().fetchCachedTracks();
+      useUiStore
+        .getState()
+        .pushToast(
+          'info',
+          title ? `Removed "${title}" from offline downloads` : 'Removed offline download',
+        );
+      return true;
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Could not remove offline download',
+        );
+      return false;
+    }
+  },
+
+  clearAllOfflineTracks: async () => {
+    try {
+      await apiClient.clearOfflineTracks();
+      set({ cachedTracks: [], offlineById: {} });
+      useUiStore.getState().pushToast('info', 'Cleared all offline downloads');
+      return true;
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Could not clear offline downloads',
+        );
       return false;
     }
   },

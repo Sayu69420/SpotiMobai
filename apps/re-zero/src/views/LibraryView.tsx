@@ -35,9 +35,11 @@ import { stripEmojis, type PlaylistTrack } from '@kaijin-re-zero/shared';
 import cachedCoverImg from '@/assets/cached-cover.png';
 import likedCoverImg from '@/assets/liked-cover.png';
 import { ArtworkImage } from '@/components/ArtworkImage';
+import { SolidDatabaseIcon } from '@/components/SolidIcons';
 import { TrackRow } from '@/components/TrackRow';
-import { VirtualList } from '@/components/VirtualList';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { formatDurationSummary, formatFileSize } from '@/lib/format';
+import { useConnectionStore } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -110,6 +112,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const loadingCachedTracks = useLibraryStore((s) => s.loadingCachedTracks);
   const fetchCachedTracks = useLibraryStore((s) => s.fetchCachedTracks);
   const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
+  const clearAllOfflineTracks = useLibraryStore((s) => s.clearAllOfflineTracks);
   const playlists = useLibraryStore((s) => s.playlists);
   const selectedPlaylist = useLibraryStore((s) => s.selectedPlaylist);
   const loadingSelectedPlaylist = useLibraryStore((s) => s.loadingSelectedPlaylist);
@@ -121,6 +124,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const reorderPlaylistTracks = useLibraryStore((s) => s.reorderPlaylistTracks);
   const importPlaylist = useLibraryStore((s) => s.importPlaylist);
 
+  const showCachedInLibrary = useConnectionStore((s) => s.preferences.showCachedInLibrary ?? false);
   const currentTrackId = usePlayerStore((s) => s.player.currentTrack?.identifier ?? null);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -196,28 +200,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     () => favorites.reduce((sum, t) => sum + (t.durationMs || 0), 0),
     [favorites],
   );
-
-  const filteredCachedTracks = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    if (!q) return cachedTracks;
-    return cachedTracks.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) || t.author.toLowerCase().includes(q),
-    );
-  }, [cachedTracks, filterText]);
-
-  const totalOfflineBytes = useMemo(
-    () => cachedTracks.reduce((sum, t) => sum + (t.sizeBytes || 0), 0),
-    [cachedTracks],
-  );
-
-  const handlePlayOffline = (shuffle: boolean) => {
-    if (cachedTracks.length === 0) return;
-    const list = shuffle
-      ? [...cachedTracks].sort(() => Math.random() - 0.5)
-      : cachedTracks;
-    void playTracks(list, 'now');
-  };
 
   const handleSelectLiked = () => {
     setActiveTab('liked');
@@ -369,15 +351,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                 activeTab === 'cached'
                   ? 'bg-white/15 text-white dark:bg-black/10 dark:text-[#111111]'
-                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
               }`}
             >
-              <Download size={15} />
+              <Download size={16} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13.5px] font-semibold leading-tight">
-                Offline
-              </p>
+              <p className="truncate text-[13.5px] font-semibold leading-tight">Offline</p>
               <p
                 className={`mt-0.5 text-[11.5px] ${
                   activeTab === 'cached'
@@ -385,7 +365,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     : 'text-[#6E6E73] dark:text-[#98989F]'
                 }`}
               >
-                {cachedTracks.length} {cachedTracks.length === 1 ? 'track' : 'tracks'}
+                {cachedTracks.length} {cachedTracks.length === 1 ? 'song' : 'songs'}
               </p>
             </div>
           </button>
@@ -550,13 +530,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     {favorites.length === 0 ? 'No liked songs yet' : 'No matching tracks'}
                   </p>
                   <p className="max-w-[300px] text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    Tap the heart on any track in SpotiMobai to save it to your Liked Songs library.
+                    Tap the heart on any track in Spotibai to save it to your Liked Songs library.
                   </p>
                 </div>
               ) : (
-                <VirtualList
+                <VirtualTrackList
                   items={filteredFavorites}
-                  itemHeight={58}
+                  itemHeight={62}
+                  overscan={8}
+                  className="flex flex-col gap-0.5 pb-6"
                   getKey={(track) => track.identifier}
                   renderItem={(track, idx) => (
                     <TrackRow
@@ -584,14 +566,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
-                      Saved on Device • Plays Without Internet
+                      Saved on Device • Zero-Network Playback
                     </p>
                     <h1 className="mt-0.5 text-[26px] font-bold tracking-tight text-[#111111] dark:text-[#F5F5F7]">
                       Offline Downloads
                     </h1>
                     <p className="mt-0.5 text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                      {cachedTracks.length} {cachedTracks.length === 1 ? 'track' : 'tracks'}
-                      {totalOfflineBytes > 0 ? ` • ${formatFileSize(totalOfflineBytes)}` : ''}
+                      {cachedTracks.length} {cachedTracks.length === 1 ? 'song' : 'songs'}
                     </p>
                   </div>
                 </div>
@@ -599,61 +580,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     type="button"
                     disabled={cachedTracks.length === 0}
-                    onClick={() => handlePlayOffline(false)}
+                    onClick={() => void playTracks(cachedTracks, 'now')}
                     className="flex items-center gap-1.5 rounded-full bg-[#111111] px-4 py-2 text-[13px] font-semibold text-white transition hover:opacity-90 disabled:opacity-40 dark:bg-[#F5F5F7] dark:text-[#111111]"
                   >
                     <Play size={14} fill="currentColor" />
                     Play All
                   </button>
-                  <button
-                    type="button"
-                    disabled={cachedTracks.length === 0}
-                    onClick={() => handlePlayOffline(true)}
-                    className="flex items-center gap-1.5 rounded-full bg-black/[0.055] px-4 py-2 text-[13px] font-semibold text-[#111111] transition hover:bg-black/[0.1] disabled:opacity-40 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-                  >
-                    <Shuffle size={14} />
-                    Shuffle
-                  </button>
+                  {cachedTracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void clearAllOfflineTracks()}
+                      className="flex items-center gap-1.5 rounded-full bg-rose-500/10 px-3.5 py-2 text-[12.5px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                    >
+                      <Trash2 size={13} />
+                      Clear All
+                    </button>
+                  )}
                 </div>
               </div>
-
-              {cachedTracks.length > 0 && (
-                <div className="relative mt-4 max-w-[300px]">
-                  <Search
-                    size={14}
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73] dark:text-[#98989F]"
-                  />
-                  <input
-                    type="text"
-                    value={filterText}
-                    onChange={(e) => setFilterText(e.target.value)}
-                    placeholder="Filter offline songs…"
-                    className="h-9 w-full rounded-full border border-black/[0.07] bg-[#F5F5F7] pl-8 pr-3 text-[12.5px] outline-none focus:border-black/25 focus:bg-white dark:border-white/[0.09] dark:bg-white/[0.06] dark:focus:border-white/25 dark:focus:bg-[#202024]"
-                  />
-                </div>
-              )}
             </div>
 
             <div className="rz-scroll flex-1 overflow-y-auto px-5 py-3">
               {loadingCachedTracks ? (
                 <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[#6E6E73] dark:text-[#98989F]">
                   <Loader2 size={18} className="animate-spin" />
-                  Loading offline downloads…
+                  Loading cached songs…
                 </div>
-              ) : filteredCachedTracks.length === 0 ? (
+              ) : cachedTracks.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 py-16 text-center">
-                  <Download size={28} className="text-[#6E6E73]/35 dark:text-[#98989F]/35" />
+                  <SolidDatabaseIcon size={28} className="text-[#6E6E73]/35 dark:text-[#98989F]/35" />
                   <p className="text-[14px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                    {cachedTracks.length === 0 ? 'No offline songs yet' : 'No matching tracks'}
+                    No offline downloads yet
                   </p>
                   <p className="max-w-[300px] text-[12.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    Tap the download icon on any song in Search, Home, Library, or Now Playing to save it for offline playback.
+                    Tap the Download button on any song to save it on your device for offline playback.
                   </p>
                 </div>
               ) : (
-                <VirtualList
-                  items={filteredCachedTracks}
-                  itemHeight={58}
+                <VirtualTrackList
+                  items={cachedTracks}
+                  itemHeight={62}
+                  overscan={8}
+                  className="flex flex-col gap-0.5 pb-6"
                   getKey={(track) => track.cacheKey}
                   renderItem={(track, idx) => (
                     <TrackRow
@@ -662,8 +630,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       isCurrent={currentTrackId === track.identifier}
                       subtitleExtra={formatFileSize(track.sizeBytes)}
                       onPlayNow={() => void playTrack(track, 'now')}
-                      onRemove={() => void removeOfflineTrack(track.cacheKey)}
-                      removeLabel="Remove offline download"
+                      onRemove={() => void removeOfflineTrack(track.cacheKey, track.title)}
+                      removeLabel="Delete offline download"
                     />
                   )}
                 />
@@ -859,10 +827,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     items={selectedPlaylist.tracks.map((t) => t.entryId)}
                     strategy={verticalListSortingStrategy}
                   >
-                    <div className="flex flex-col gap-0.5 pb-6">
-                      {selectedPlaylist.tracks.map((track, idx) => (
+                    <VirtualTrackList
+                      items={selectedPlaylist.tracks}
+                      itemHeight={62}
+                      overscan={8}
+                      className="flex flex-col gap-0.5 pb-6"
+                      getKey={(track) => track.entryId}
+                      renderItem={(track, idx) => (
                         <SortablePlaylistTrackRow
-                          key={track.entryId}
                           track={track}
                           index={idx}
                           isCurrent={currentTrackId === track.identifier}
@@ -871,8 +843,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             void removeTrackFromPlaylist(selectedPlaylist.id, track.entryId)
                           }
                         />
-                      ))}
-                    </div>
+                      )}
+                    />
                   </SortableContext>
                 </DndContext>
               )}

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import type { ThemeMode } from '@kaijin-re-zero/shared';
 import { AmbientMesh } from './components/AmbientMesh';
+import { AuthModal } from './components/AuthModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevResourceOverlay } from './components/DevResourceOverlay';
 import { ExpandedNowPlaying } from './components/ExpandedNowPlaying';
@@ -9,19 +10,24 @@ import { LeftRail } from './components/LeftRail';
 import { LiquidMorphView } from './components/LiquidMorph';
 import { MiniPlayer } from './components/MiniPlayer';
 import { PlayerDock } from './components/PlayerDock';
+import { ProfileEditorModal } from './components/ProfileEditorModal';
+import { ProfilePickerScreen } from './components/ProfilePickerScreen';
 import { QueueDrawer } from './components/QueueDrawer';
 import { StartupSplash } from './components/StartupSplash';
 import { ThemeBackdropLayer } from './components/ThemeBackdropLayer';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import { TrackContextMenu } from './components/TrackContextMenu';
+import { animationScheduler } from './lib/animationScheduler';
 import { resolveArtworkUrl } from './lib/format';
 import { localAudioEngine } from './lib/localAudioEngine';
 import { MediaSessionController } from './lib/mediaSessionController';
-import { MobileShell } from './mobile/MobileShell';
 import { isMobileRuntime } from './mobile/mode';
+import { MobileShell } from './mobile/MobileShell';
+import { useCloudStore } from './store/useCloudStore';
 import { useConnectionStore } from './store/useConnectionStore';
 import { usePlayerStore } from './store/usePlayerStore';
+import { useProfileStore } from './store/useProfileStore';
 import {
   applyAppearanceToDom,
   isDarkTheme,
@@ -111,7 +117,7 @@ function buildMiniPlayerSnapshot(): MiniPlayerStateSnapshot {
     playbackRate: playerState.speedFx.speed || 1,
     updatedAt: Date.now(),
     theme: uiState.theme,
-    performanceMode: uiState.performanceMode || uiState.efficiencyActive,
+    performanceMode: uiState.performanceMode,
     accentLightEdge: playerState.pastelTheme.lightEdge,
     accentDarkEdge: playerState.pastelTheme.darkEdge,
     bridgeUrl: connState.preferences.bridgeUrl,
@@ -179,6 +185,7 @@ const MiniWindowApp: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    const cleanups: Array<() => void> = [];
     if (window.reZero?.preferences?.get) {
       void window.reZero.preferences
         .get()
@@ -192,8 +199,25 @@ const MiniWindowApp: React.FC = () => {
         })
         .catch(() => undefined);
     }
+    if (window.reZero?.efficiency?.getState) {
+      void window.reZero.efficiency
+        .getState()
+        .then((st) => {
+          if (!active) return;
+          document.documentElement.classList.toggle('rz-efficiency-mode', st.active);
+        })
+        .catch(() => undefined);
+    }
+    if (window.reZero?.efficiency?.onStateChange) {
+      cleanups.push(
+        window.reZero.efficiency.onStateChange((st) => {
+          document.documentElement.classList.toggle('rz-efficiency-mode', st.active);
+        }),
+      );
+    }
     return () => {
       active = false;
+      for (const fn of cleanups) fn();
     };
   }, []);
 
@@ -205,62 +229,24 @@ const MiniWindowApp: React.FC = () => {
 };
 
 const MainShellApp: React.FC = () => {
-  const [mobileMode] = useState(() => isMobileRuntime());
   const history = useUiStore((s) => s.history);
   const historyIndex = useUiStore((s) => s.historyIndex);
   const theme = useUiStore((s) => s.theme);
   const performanceMode = useUiStore((s) => s.performanceMode);
   const isMiniMode = useUiStore((s) => s.isMiniMode);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
-  const efficiencyActive = useUiStore((s) => s.efficiencyActive);
   const setIsMiniMode = useUiStore((s) => s.setIsMiniMode);
   const setIsLowPowerMode = useUiStore((s) => s.setIsLowPowerMode);
-  const setEfficiencyActive = useUiStore((s) => s.setEfficiencyActive);
+  const setWindowVisible = useUiStore((s) => s.setWindowVisible);
+  const setWindowFocused = useUiStore((s) => s.setWindowFocused);
+  const setEfficiencyState = useUiStore((s) => s.setEfficiencyState);
+  const efficiencyActive = useUiStore((s) => Boolean(s.efficiencyState?.active));
   const setBackendStatus = useUiStore((s) => s.setBackendStatus);
   const autoGamingMode = useConnectionStore((s) => s.preferences.autoGamingMode ?? true);
-  const efficiencyMode = useConnectionStore((s) => s.preferences.efficiencyMode ?? 'off');
-  const [onBattery, setOnBattery] = useState(false);
-
-  // Efficiency Mode: Automatic follows battery state (Electron powerMonitor or Browser Battery API).
-  useEffect(() => {
-    let active = true;
-    const wc = window.reZero?.windowControls;
-    if (wc?.getBatteryState) {
-      void wc
-        .getBatteryState()
-        .then((value) => {
-          if (active) setOnBattery(Boolean(value));
-        })
-        .catch(() => undefined);
-    }
-    const unsubNative = wc?.onBatteryStateChange?.((value) => setOnBattery(Boolean(value)));
-    const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{
-        charging: boolean;
-        addEventListener: (type: string, listener: () => void) => void;
-      }>;
-    };
-    if (!wc?.getBatteryState && typeof nav.getBattery === 'function') {
-      void nav
-        .getBattery()
-        .then((battery) => {
-          if (!active) return;
-          const apply = () => setOnBattery(!battery.charging);
-          apply();
-          battery.addEventListener('chargingchange', apply);
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      active = false;
-      unsubNative?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const enabled = efficiencyMode === 'on' || (efficiencyMode === 'auto' && onBattery);
-    setEfficiencyActive(enabled);
-  }, [efficiencyMode, onBattery, setEfficiencyActive]);
+  const pickerOpen = useProfileStore((s) => s.pickerOpen);
+  const activeProfileId = useProfileStore((s) => s.activeProfileId);
+  const editorModalOpen = useProfileStore((s) => s.editorModal.open);
+  const deleteModalOpen = useProfileStore((s) => s.deleteTarget !== null);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [isWindowHidden, setIsWindowHidden] = useState(false);
@@ -278,6 +264,7 @@ const MainShellApp: React.FC = () => {
   // Bootstrap preferences & live bridge sync on startup
   useEffect(() => {
     void useConnectionStore.getState().initialize();
+    return useCloudStore.getState().initialize();
   }, []);
 
   // Flush listening time & playback session on window/app close
@@ -310,8 +297,11 @@ const MainShellApp: React.FC = () => {
       const lowPower = Boolean(autoGamingModeRef.current && (hidden || nativeLowPower));
       setIsWindowHidden(hidden);
       setIsLowPowerMode(lowPower);
+      setWindowVisible(!hidden);
+      if (hidden) setWindowFocused(false);
       document.documentElement.classList.toggle('rz-window-hidden', hidden);
       document.documentElement.classList.toggle('rz-low-power', lowPower);
+      animationScheduler.setPaused(hidden || lowPower);
       localAudioEngine.setLowPowerRenderBypass(lowPower);
       if (!hidden && !lowPower) {
         usePlayerStore.getState().syncPositionNow();
@@ -330,6 +320,7 @@ const MainShellApp: React.FC = () => {
         blurTimer = null;
         if (!document.hasFocus()) {
           nativeLowPower = true;
+          setWindowFocused(false);
           applyPowerClasses();
         }
       }, 150);
@@ -340,19 +331,27 @@ const MainShellApp: React.FC = () => {
         blurTimer = null;
       }
       nativeLowPower = false;
+      setWindowFocused(true);
       applyPowerClasses();
     };
 
     document.addEventListener('visibilitychange', handleDocVisibility);
-    window.addEventListener('blur', handleWindowBlur);
-    window.addEventListener('focus', handleWindowFocus);
+    const useRendererFocusFallback = !wc?.onPowerStateChange;
+    if (useRendererFocusFallback) {
+      window.addEventListener('blur', handleWindowBlur);
+      window.addEventListener('focus', handleWindowFocus);
+    }
     cleanups.push(() => {
       if (blurTimer !== null) window.clearTimeout(blurTimer);
       document.removeEventListener('visibilitychange', handleDocVisibility);
-      window.removeEventListener('blur', handleWindowBlur);
-      window.removeEventListener('focus', handleWindowFocus);
+      if (useRendererFocusFallback) {
+        window.removeEventListener('blur', handleWindowBlur);
+        window.removeEventListener('focus', handleWindowFocus);
+      }
       document.documentElement.classList.remove('rz-window-hidden');
       document.documentElement.classList.remove('rz-low-power');
+      document.documentElement.classList.remove('rz-efficiency-mode');
+      animationScheduler.setPaused(false);
       localAudioEngine.setLowPowerRenderBypass(false);
     });
 
@@ -369,6 +368,42 @@ const MainShellApp: React.FC = () => {
         wc.onPowerStateChange((lowPower) => {
           nativeLowPower = lowPower;
           applyPowerClasses();
+        }),
+      );
+    }
+    if (window.reZero?.efficiency?.getState) {
+      void window.reZero.efficiency
+        .getState()
+        .then((st) => {
+          setEfficiencyState(st);
+          setWindowVisible(st.windowVisible);
+          setWindowFocused(st.windowFocused);
+          const applyEffClass = Boolean(
+            st.active && (st.mode === 'on' || st.onBattery || st.powerSaver || !st.windowVisible),
+          );
+          document.documentElement.classList.toggle('rz-efficiency-mode', applyEffClass);
+        })
+        .catch(() => undefined);
+    }
+    if (window.reZero?.efficiency?.onStateChange) {
+      cleanups.push(
+        window.reZero.efficiency.onStateChange((st) => {
+          setEfficiencyState(st);
+          setWindowVisible(st.windowVisible);
+          setWindowFocused(st.windowFocused);
+          const applyEffClass = Boolean(
+            st.active && (st.mode === 'on' || st.onBattery || st.powerSaver || !st.windowVisible),
+          );
+          document.documentElement.classList.toggle('rz-efficiency-mode', applyEffClass);
+          if (useConnectionStore.getState().preferences.efficiencyMode !== st.mode) {
+            useConnectionStore.setState((s) => ({
+              preferences: {
+                ...s.preferences,
+                efficiencyMode: st.mode,
+                performanceMode: st.mode === 'on',
+              },
+            }));
+          }
         }),
       );
     }
@@ -424,7 +459,7 @@ const MainShellApp: React.FC = () => {
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [setIsMiniMode, setIsLowPowerMode, setBackendStatus]);
+  }, [setIsMiniMode, setIsLowPowerMode, setWindowVisible, setWindowFocused, setEfficiencyState, setBackendStatus]);
 
   // Bridge live player state -> dedicated transparent Mini Player window & execute Mini Player commands
   useEffect(() => {
@@ -502,16 +537,17 @@ const MainShellApp: React.FC = () => {
     }
   }, [autoGamingMode, isLowPowerMode, setIsLowPowerMode]);
 
-  // Sync playback position once when the window becomes visible again (no polling timer).
+  // Delete dead 250ms setInterval: LocalAudioEngine pushes <=4Hz ref updates directly to PlayerDock
+  // Sync position once whenever returning from hidden/low-power
   useEffect(() => {
     if (isWindowHidden || isLowPowerMode) return;
     usePlayerStore.getState().syncPositionNow();
   }, [isWindowHidden, isLowPowerMode]);
 
-  // Mount Windows Media Session / SMTC controller driven directly by usePlayerStore
+  // Mount Windows Media Session / SMTC controller driven strictly by discrete player state events
   useEffect(() => {
     const controller = new MediaSessionController({
-      defaultAlbum: 'SpotiMobai',
+      defaultAlbum: 'Spotibai',
       handlers: {
         play: () => void usePlayerStore.getState().playPlayback(),
         pause: () => void usePlayerStore.getState().pausePlayback(),
@@ -526,8 +562,7 @@ const MainShellApp: React.FC = () => {
     let lastStatus = '';
     let lastRate = 1;
     let lastDuration = 0;
-    let lastPosBucket = -1;
-    let lastSyncedPosMs = -1;
+    let lastSeekAt = 0;
 
     const syncNow = () => {
       const ps = usePlayerStore.getState();
@@ -551,16 +586,13 @@ const MainShellApp: React.FC = () => {
           )
         : null;
       const trackKey = `${track?.identifier ?? ''}|${resolvedArt ?? ''}`;
-      const posBucket = Math.floor(positionMs / 1000);
-      const jumped = Math.abs(positionMs - lastSyncedPosMs) >= 1500;
 
       if (
         trackKey === lastTrackKey &&
         status === lastStatus &&
         rate === lastRate &&
         durationMs === lastDuration &&
-        posBucket === lastPosBucket &&
-        !jumped
+        ps.lastSeekAt === lastSeekAt
       ) {
         return;
       }
@@ -569,8 +601,7 @@ const MainShellApp: React.FC = () => {
       lastStatus = status;
       lastRate = rate;
       lastDuration = durationMs;
-      lastPosBucket = posBucket;
-      lastSyncedPosMs = positionMs;
+      lastSeekAt = ps.lastSeekAt;
 
       controller.sync({
         track,
@@ -635,9 +666,16 @@ const MainShellApp: React.FC = () => {
     };
   }, []);
 
-  // Global desktop keyboard shortcuts
+  // Global desktop keyboard shortcuts (incl. coalesced ArrowLeft/ArrowRight +/-5s seeking)
   useEffect(() => {
+    let seekCoalesceTimer: number | null = null;
+    let pendingSeekTargetMs: number | null = null;
+
     const onKeyDown = (e: KeyboardEvent) => {
+      const profileState = useProfileStore.getState();
+      if (profileState.pickerOpen || profileState.editorModal.open || profileState.deleteTarget) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const isTyping =
         target instanceof HTMLInputElement ||
@@ -662,6 +700,35 @@ const MainShellApp: React.FC = () => {
         return;
       }
 
+      if (
+        !isTyping &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        if (useUiStore.getState().commandPaletteOpen) return;
+        const ps = usePlayerStore.getState();
+        const current = ps.player.currentTrack;
+        const dur = localAudioEngine.getDurationMs() || ps.player.durationMs || current?.durationMs || 0;
+        if (!current || !current.isSeekable || current.isStream || dur <= 0) return;
+        e.preventDefault();
+        const baseMs =
+          pendingSeekTargetMs !== null ? pendingSeekTargetMs : localAudioEngine.getPositionMs();
+        const delta = e.key === 'ArrowRight' ? 5000 : -5000;
+        pendingSeekTargetMs = Math.max(0, Math.min(dur, baseMs + delta));
+        if (seekCoalesceTimer !== null) window.clearTimeout(seekCoalesceTimer);
+        seekCoalesceTimer = window.setTimeout(() => {
+          seekCoalesceTimer = null;
+          const finalMs = pendingSeekTargetMs;
+          pendingSeekTargetMs = null;
+          if (finalMs !== null) {
+            void usePlayerStore.getState().seekTo(finalMs);
+          }
+        }, 150);
+        return;
+      }
+
       if (!isTyping && e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         if (useUiStore.getState().commandPaletteOpen) return;
         const current = usePlayerStore.getState().player.currentTrack;
@@ -673,7 +740,10 @@ const MainShellApp: React.FC = () => {
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (seekCoalesceTimer !== null) window.clearTimeout(seekCoalesceTimer);
+    };
   }, []);
 
   const renderActiveView = () => {
@@ -700,9 +770,7 @@ const MainShellApp: React.FC = () => {
   const glass = isGlassTheme(theme);
   const useInPageMiniFallback = isMiniMode && !window.reZero?.miniPlayer;
 
-  // Android / mobile mode: dedicated touch-first shell (bottom tabs, mini player, sheets)
-  // while still running all the shared bootstrap, playback, and bridge-sync hooks above.
-  if (mobileMode) {
+  if (isMobileRuntime()) {
     return (
       <MotionConfig reducedMotion={performanceMode || isLowPowerMode || efficiencyActive ? 'always' : 'user'}>
         <MobileShell routeKey={routeKey} />
@@ -711,7 +779,7 @@ const MainShellApp: React.FC = () => {
   }
 
   return (
-    <MotionConfig reducedMotion={performanceMode || isLowPowerMode ? 'always' : 'user'}>
+    <MotionConfig reducedMotion={performanceMode || isLowPowerMode || efficiencyActive ? 'always' : 'user'}>
       {useInPageMiniFallback ? (
         <MiniPlayer />
       ) : (
@@ -727,37 +795,53 @@ const MainShellApp: React.FC = () => {
           {/* Dynamic 3-Color Ambient Mesh behind translucent canvas */}
           <AmbientMesh />
 
-          {/* Upper Shell: Left Floating Rail + Main Column (TopBar + Content Canvas + QueueDrawer) */}
-          <div className="relative z-10 flex min-h-0 flex-1 gap-3">
-            <LeftRail />
+          <LiquidMorphView
+            morphKey={pickerOpen ? 'profile-picker' : `profile:${activeProfileId}`}
+            intensity="standard"
+            className="relative z-10 flex min-h-0 flex-1 flex-col gap-3"
+          >
+            {pickerOpen ? (
+              <ProfilePickerScreen />
+            ) : (
+              <>
+                {/* Upper Shell: Left Floating Rail + Main Column (TopBar + Content Canvas + QueueDrawer) */}
+                <div className="relative z-10 flex min-h-0 flex-1 gap-3">
+                  <LeftRail />
 
-            <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-              <TopBar />
+                  <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                    <TopBar />
 
-              <div className="flex min-h-0 flex-1 gap-3">
-                <main className="rz-panel relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[22px]">
-                  <LiquidMorphView
-                    morphKey={routeKey}
-                    intensity="subtle"
-                    className="h-full w-full min-h-0 flex-1"
-                  >
-                    {renderActiveView()}
-                  </LiquidMorphView>
-                </main>
+                    <div className="flex min-h-0 flex-1 gap-3">
+                      <main className="rz-panel relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[22px]">
+                        <LiquidMorphView
+                          morphKey={routeKey}
+                          intensity="subtle"
+                          className="h-full w-full min-h-0 flex-1"
+                        >
+                          {renderActiveView()}
+                        </LiquidMorphView>
+                      </main>
 
-                <QueueDrawer />
-              </div>
-            </div>
-          </div>
+                      <QueueDrawer />
+                    </div>
+                  </div>
+                </div>
 
-          {/* Bottom Floating Player Dock */}
-          <PlayerDock />
+                {/* Bottom Floating Player Dock */}
+                <PlayerDock />
+              </>
+            )}
+          </LiquidMorphView>
 
           {/* Fullscreen Expanded Now Playing & Synced Karaoke Lyrics Overlay */}
-          <ExpandedNowPlaying />
+          {!pickerOpen && <ExpandedNowPlaying />}
 
           {/* Ctrl+K Frosted Spotlight Command Palette */}
-          <CommandPalette />
+          {!pickerOpen && !editorModalOpen && !deleteModalOpen && <CommandPalette />}
+
+          {/* Create / Edit / Delete Profile Modals */}
+          <ProfileEditorModal />
+          <AuthModal />
 
           {/* Floating Frosted-Glass Toast Notifications */}
           <ToastContainer />

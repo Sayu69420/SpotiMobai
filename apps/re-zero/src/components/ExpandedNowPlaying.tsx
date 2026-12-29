@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  CheckCircle2,
+  Check,
   ChevronDown,
   Download,
   Heart,
@@ -17,31 +16,102 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
+  type Track,
   sanitizeArtistName,
   sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
-import {
-  findOfflineEntry,
-  isTrackDownloading,
-  useLibraryStore,
-} from '@/store/useLibraryStore';
+import { localAudioEngine } from '@/lib/localAudioEngine';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
-import { EqFilterPopover } from './EqFilterPopover';
+
+interface ExpandedSeekBarProps {
+  track: Track;
+  durationMs: number;
+  fallbackPosMs: number;
+  onCommitSeek: (positionMs: number) => void;
+}
+
+const ExpandedSeekBar: React.FC<ExpandedSeekBarProps> = ({
+  track,
+  durationMs,
+  fallbackPosMs,
+  onCommitSeek,
+}) => {
+  const [livePosMs, setLivePosMs] = useState(fallbackPosMs);
+  const [draftSeekMs, setDraftSeekMs] = useState<number | null>(null);
+  const draftRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setLivePosMs(fallbackPosMs);
+  }, [fallbackPosMs, track.identifier]);
+
+  useEffect(() => {
+    return localAudioEngine.subscribePosition((pos) => {
+      if (draftRef.current === null) {
+        setLivePosMs(pos);
+      }
+    });
+  }, []);
+
+  const shownMs = draftSeekMs !== null ? draftSeekMs : livePosMs;
+  const ratio =
+    track.isStream ? 1 : durationMs > 0 ? Math.max(0, Math.min(1, shownMs / durationMs)) : 0;
+
+  const commitDraft = () => {
+    const val = draftRef.current;
+    if (val === null) return;
+    draftRef.current = null;
+    setDraftSeekMs(null);
+    setLivePosMs(val);
+    onCommitSeek(val);
+  };
+
+  return (
+    <div className="mt-5">
+      <div className="relative flex items-center">
+        <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.1] dark:bg-white/[0.14]">
+          <div
+            className="h-full w-full origin-left rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
+            style={{ transform: `scaleX(${ratio})` }}
+          />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, durationMs)}
+          value={Math.min(shownMs, Math.max(1, durationMs))}
+          disabled={track.isStream || !track.isSeekable}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            draftRef.current = next;
+            setDraftSeekMs(next);
+          }}
+          onPointerUp={commitDraft}
+          onKeyUp={commitDraft}
+          onBlur={commitDraft}
+          aria-label="Seek track position"
+          className="rz-range relative z-10 w-full"
+        />
+      </div>
+      <div className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
+        <span>{track.isStream ? 'LIVE' : formatTime(shownMs)}</span>
+        <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
+      </div>
+    </div>
+  );
+};
 
 export const ExpandedNowPlaying: React.FC = () => {
   const open = useUiStore((s) => s.expandedNowPlayingOpen);
   const setOpen = useUiStore((s) => s.setExpandedNowPlayingOpen);
   const pushRoute = useUiStore((s) => s.pushRoute);
   const theme = useUiStore((s) => s.theme);
-  const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
+  const performanceMode = useUiStore((s) => s.performanceMode);
 
   const player = usePlayerStore((s) => s.player);
   const displayPositionMs = usePlayerStore((s) => s.displayPositionMs);
@@ -54,8 +124,6 @@ export const ExpandedNowPlaying: React.FC = () => {
   const skipTrack = usePlayerStore((s) => s.skipTrack);
   const previousTrack = usePlayerStore((s) => s.previousTrack);
   const seekTo = usePlayerStore((s) => s.seekTo);
-  const setScrubbing = usePlayerStore((s) => s.setScrubbing);
-  const setVolume = usePlayerStore((s) => s.setVolume);
   const cycleLoop = usePlayerStore((s) => s.cycleLoop);
   const shuffleQueue = usePlayerStore((s) => s.shuffleQueue);
   const toggleAutoplay = usePlayerStore((s) => s.toggleAutoplay);
@@ -67,12 +135,6 @@ export const ExpandedNowPlaying: React.FC = () => {
   const downloadTrack = useLibraryStore((s) => s.downloadTrack);
   const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
 
-  const [eqOpen, setEqOpen] = useState(false);
-  const [seekPreviewMs, setSeekPreviewMs] = useState<number | null>(null);
-  const seekPreviewRef = useRef<number | null>(null);
-  const seekCommitTimerRef = useRef<number | null>(null);
-  const seekHeldRef = useRef(false);
-  const lastAudibleVolumeRef = useRef(100);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const track = player.currentTrack;
@@ -84,9 +146,6 @@ export const ExpandedNowPlaying: React.FC = () => {
   );
   const isPlaying = player.status === 'playing' || (player.playing && !player.paused && player.status !== 'error');
   const isFavorited = Boolean(track && (favoriteIds[track.identifier] || player.isFavorited));
-  const isDownloaded = Boolean(track && findOfflineEntry(offlineById, track));
-  const isDownloading = Boolean(track && isTrackDownloading(downloadingIds, track));
-  const canDownload = Boolean(track && track.source !== 'local' && !track.isStream);
   const dark = isDarkTheme(theme);
 
   useEffect(() => {
@@ -96,19 +155,15 @@ export const ExpandedNowPlaying: React.FC = () => {
   }, [open, track, fetchLyricsForCurrent]);
 
   useEffect(() => {
-    if (!open) {
-      setEqOpen(false);
-      return;
-    }
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (eqOpen) setEqOpen(false);
-        else setOpen(false);
+        setOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, eqOpen, setOpen]);
+  }, [open, setOpen]);
 
   const activeLineIndex = useMemo(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return -1;
@@ -132,66 +187,6 @@ export const ExpandedNowPlaying: React.FC = () => {
       });
     }
   }, [open, activeLineIndex, performanceMode]);
-
-  const progressPercent =
-    durationMs > 0 ? Math.max(0, Math.min(100, (displayPositionMs / durationMs) * 100)) : 0;
-  const shownPositionMs = seekPreviewMs ?? displayPositionMs;
-  const shownProgressPercent =
-    durationMs > 0 ? Math.max(0, Math.min(100, (shownPositionMs / durationMs) * 100)) : 0;
-
-  // Seek once on release: dragging only moves the visual handle/time label.
-  const clearSeekCommitTimer = () => {
-    if (seekCommitTimerRef.current !== null) {
-      window.clearTimeout(seekCommitTimerRef.current);
-      seekCommitTimerRef.current = null;
-    }
-  };
-
-  const commitPendingSeek = (valueOverride?: number) => {
-    clearSeekCommitTimer();
-    const raw = valueOverride ?? seekPreviewRef.current;
-    seekPreviewRef.current = null;
-    setSeekPreviewMs(null);
-    if (raw === null || !Number.isFinite(raw)) {
-      setScrubbing(false);
-      return;
-    }
-    void seekTo(raw);
-  };
-
-  const handleSeekInput = (value: number) => {
-    if (!Number.isFinite(value)) return;
-    seekPreviewRef.current = value;
-    setSeekPreviewMs(value);
-    setScrubbing(true, value);
-    clearSeekCommitTimer();
-    // Keyboard/wheel style changes (no pointer hold) commit after 150 ms of quiet.
-    if (!seekHeldRef.current) {
-      seekCommitTimerRef.current = window.setTimeout(() => {
-        seekCommitTimerRef.current = null;
-        if (!seekHeldRef.current) commitPendingSeek();
-      }, 150);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (seekCommitTimerRef.current !== null) {
-        window.clearTimeout(seekCommitTimerRef.current);
-        seekCommitTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const volume = player.volume;
-  const handleToggleMute = () => {
-    if (volume > 0) {
-      lastAudibleVolumeRef.current = volume;
-      void setVolume(0);
-    } else {
-      void setVolume(lastAudibleVolumeRef.current || 100);
-    }
-  };
 
   return (
     <AnimatePresence>
@@ -218,25 +213,14 @@ export const ExpandedNowPlaying: React.FC = () => {
               <span>Now Playing</span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setEqOpen(true)}
-                aria-label="Open equalizer and audio effects"
-                className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-              >
-                <SlidersHorizontal size={15} />
-                EQ
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-              >
-                <ChevronDown size={16} />
-                Minimize
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="flex h-9 items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 text-[12.5px] font-medium text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.09] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+            >
+              <ChevronDown size={16} />
+              Minimize
+            </button>
           </div>
 
           {/* Main two-column body */}
@@ -294,12 +278,6 @@ export const ExpandedNowPlaying: React.FC = () => {
                             {player.streamCodec}
                           </span>
                         )}
-                        {isDownloaded && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-600 dark:text-emerald-400">
-                            <CheckCircle2 size={11} />
-                            Offline
-                          </span>
-                        )}
                         {track.requester && (
                           <span className="truncate">
                             Requested by {track.requester.displayName}
@@ -309,47 +287,58 @@ export const ExpandedNowPlaying: React.FC = () => {
                     </div>
 
                     <div className="mt-1 flex shrink-0 items-center gap-2">
-                      {canDownload && (
-                        <motion.button
-                          whileTap={{ scale: 0.85 }}
-                          type="button"
-                          disabled={isDownloading}
-                          onClick={() => {
-                            if (isDownloaded) {
-                              void removeOfflineTrack(track);
-                            } else {
-                              void downloadTrack(track);
+                      {track.source !== 'local' && !track.localPath && (() => {
+                        const offEntry =
+                          offlineById[track.identifier] ??
+                          (track.uri ? offlineById[track.uri] : undefined);
+                        const isDl = Boolean(
+                          downloadingIds[track.identifier] ||
+                            (track.uri && downloadingIds[track.uri]),
+                        );
+                        return (
+                          <motion.button
+                            whileTap={{ scale: 0.85 }}
+                            type="button"
+                            disabled={isDl}
+                            onClick={() => {
+                              if (offEntry) {
+                                void removeOfflineTrack(offEntry.cacheKey, displayTitle);
+                              } else {
+                                void downloadTrack(track);
+                              }
+                            }}
+                            aria-label={
+                              isDl
+                                ? 'Downloading for offline'
+                                : offEntry
+                                  ? 'Remove offline download'
+                                  : 'Download for offline'
                             }
-                          }}
-                          title={
-                            isDownloading
-                              ? 'Downloading for offline…'
-                              : isDownloaded
-                                ? 'Remove offline download'
-                                : 'Download for offline'
-                          }
-                          aria-label={
-                            isDownloading
-                              ? 'Downloading for offline'
-                              : isDownloaded
-                                ? 'Remove offline download'
-                                : 'Download for offline'
-                          }
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
-                            isDownloading || isDownloaded
-                              ? 'bg-emerald-500/15 text-emerald-500'
-                              : 'bg-black/[0.045] text-[#6E6E73] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white'
-                          }`}
-                        >
-                          {isDownloading ? (
-                            <Loader2 size={18} className="animate-spin" />
-                          ) : isDownloaded ? (
-                            <CheckCircle2 size={18} />
-                          ) : (
-                            <Download size={18} />
-                          )}
-                        </motion.button>
-                      )}
+                            title={
+                              isDl
+                                ? 'Downloading for offline…'
+                                : offEntry
+                                  ? 'Saved offline (tap to remove)'
+                                  : 'Download for offline playback'
+                            }
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                              offEntry
+                                ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                                : isDl
+                                  ? 'bg-sky-500/12 text-sky-500'
+                                  : 'bg-black/[0.045] text-[#6E6E73] hover:text-[#111111] dark:bg-white/[0.08] dark:text-[#98989F] dark:hover:text-white'
+                            }`}
+                          >
+                            {isDl ? (
+                              <Loader2 size={17} className="animate-spin" />
+                            ) : offEntry ? (
+                              <Check size={17} />
+                            ) : (
+                              <Download size={17} />
+                            )}
+                          </motion.button>
+                        );
+                      })()}
 
                       <motion.button
                         whileTap={{ scale: 0.85 }}
@@ -367,75 +356,13 @@ export const ExpandedNowPlaying: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Interactive seek bar */}
-                  <div className="mt-5">
-                    <div className="relative flex items-center">
-                      <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.1] dark:bg-white/[0.14]">
-                        <div
-                          className="h-full rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
-                          style={{ width: `${track.isStream ? 100 : shownProgressPercent}%` }}
-                        />
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.max(1, durationMs)}
-                        value={Math.min(shownPositionMs, durationMs)}
-                        disabled={track.isStream || !track.isSeekable}
-                        onPointerDown={() => {
-                          seekHeldRef.current = true;
-                        }}
-                        onPointerUp={(e) => {
-                          if (!seekHeldRef.current) return;
-                          seekHeldRef.current = false;
-                          commitPendingSeek(Number(e.currentTarget.value));
-                        }}
-                        onPointerCancel={(e) => {
-                          if (!seekHeldRef.current) return;
-                          seekHeldRef.current = false;
-                          commitPendingSeek(Number(e.currentTarget.value));
-                        }}
-                        onKeyUp={() => {
-                          if (!seekHeldRef.current && seekPreviewRef.current !== null) {
-                            commitPendingSeek();
-                          }
-                        }}
-                        onChange={(e) => handleSeekInput(Number(e.target.value))}
-                        aria-label="Seek track position"
-                        className="rz-range relative z-10 w-full"
-                      />
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
-                      <span>{track.isStream ? 'LIVE' : formatTime(shownPositionMs)}</span>
-                      <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
-                    </div>
-                  </div>
-
-                  {/* Volume control */}
-                  <div className="mt-3 flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={handleToggleMute}
-                      aria-label={volume === 0 ? 'Unmute' : 'Mute'}
-                      title={volume === 0 ? 'Unmute' : 'Mute'}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#111111] dark:text-[#98989F] dark:hover:bg-white/[0.09] dark:hover:text-white"
-                    >
-                      {volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-                    </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={150}
-                      step={1}
-                      value={volume}
-                      onChange={(e) => void setVolume(Number(e.target.value))}
-                      aria-label="Volume"
-                      className="rz-range min-w-0 flex-1"
-                    />
-                    <span className="w-10 shrink-0 text-right text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
-                      {volume}%
-                    </span>
-                  </div>
+                  {/* Interactive seek bar (draft-only during drag; commits 1 seek on release) */}
+                  <ExpandedSeekBar
+                    track={track}
+                    durationMs={durationMs}
+                    fallbackPosMs={displayPositionMs}
+                    onCommitSeek={(ms) => void seekTo(ms)}
+                  />
 
                   {/* Primary transport controls */}
                   <div className="mt-4 flex items-center justify-between">
@@ -519,7 +446,7 @@ export const ExpandedNowPlaying: React.FC = () => {
               </div>
 
               {/* Right column: Synced Karaoke-Style Lyrics (LRCLIB) */}
-              <div className="rz-np-lyrics rz-glass-blur lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/60 p-6 backdrop-blur-md dark:border-white/[0.08] dark:bg-white/[0.035]">
+              <div className="rz-np-lyrics lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/75 p-6 dark:border-white/[0.08] dark:bg-white/[0.045]">
                 <div className="flex items-center justify-between pb-4 border-b border-black/[0.06] dark:border-white/[0.08]">
                   <div className="flex items-center gap-2">
                     <h3 className="text-[14px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
@@ -609,26 +536,6 @@ export const ExpandedNowPlaying: React.FC = () => {
               </div>
             </div>
           )}
-
-          {eqOpen &&
-            createPortal(
-              <div
-                className="fixed inset-0 z-[90] flex items-center justify-center p-3"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Equalizer and audio effects"
-              >
-                <div
-                  className="absolute inset-0 bg-black/45"
-                  onClick={() => setEqOpen(false)}
-                  aria-hidden="true"
-                />
-                <div className="relative z-10 max-h-[88dvh] w-full max-w-[520px] overflow-y-auto rounded-[22px] rz-panel">
-                  <EqFilterPopover variant="sheet" onClose={() => setEqOpen(false)} />
-                </div>
-              </div>,
-              document.body,
-            )}
         </motion.div>
       )}
     </AnimatePresence>

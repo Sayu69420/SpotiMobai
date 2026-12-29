@@ -7,6 +7,9 @@ dist-electron/
 dist-backend/
 dist-vendor/
 release/
+target/
+*.profraw
+*.profdata
 *.tsbuildinfo
 
 # Environment & secrets
@@ -31,7 +34,9 @@ Thumbs.db
 *.log
 npm-debug.log*
 
-# Rust native core build outputs (compiled via build:rust:android / build:pc:rust)
+# Local visual audit screenshot artifacts
+docs/phase*-screenshots/
+
+# Android Rust native core build outputs
 apps/droid/rust/*/target/
 apps/droid/android/app/src/main/jniLibs/
-apps/desktop-tauri/target/

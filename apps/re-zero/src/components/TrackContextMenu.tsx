@@ -7,6 +7,7 @@ import {
   stripEmojis,
 } from '@kaijin-re-zero/shared';
 import {
+  Check,
   ChevronRight,
   Copy,
   Download,
@@ -17,7 +18,6 @@ import {
   ListPlus,
   Loader2,
   Plus,
-  Trash2,
   UserRound,
 } from 'lucide-react';
 import { useLiquidMorph } from '@/components/LiquidMorph';
@@ -25,11 +25,7 @@ import {
   computeContextMenuPosition,
   computeSubmenuSide,
 } from '@/lib/contextMenuPosition';
-import {
-  findOfflineEntry,
-  isTrackDownloading,
-  useLibraryStore,
-} from '@/store/useLibraryStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 
@@ -56,14 +52,14 @@ export const TrackContextMenu: React.FC = () => {
   const playTrack = usePlayerStore((s) => s.playTrack);
   const favoriteIds = useLibraryStore((s) => s.favoriteIds);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
-  const offlineById = useLibraryStore((s) => s.offlineById);
-  const downloadingIds = useLibraryStore((s) => s.downloadingIds);
-  const downloadTrack = useLibraryStore((s) => s.downloadTrack);
-  const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
   const playlists = useLibraryStore((s) => s.playlists);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const dismissTrack = useLibraryStore((s) => s.dismissTrack);
+  const offlineById = useLibraryStore((s) => s.offlineById);
+  const downloadingIds = useLibraryStore((s) => s.downloadingIds);
+  const downloadTrack = useLibraryStore((s) => s.downloadTrack);
+  const removeOfflineTrack = useLibraryStore((s) => s.removeOfflineTrack);
 
   const morph = useLiquidMorph({ intensity: 'subtle', duration: 0.16 });
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -78,8 +74,12 @@ export const TrackContextMenu: React.FC = () => {
 
   const track = menu?.track ?? null;
   const isFavorited = Boolean(track && favoriteIds[track.identifier]);
-  const isDownloaded = Boolean(track && findOfflineEntry(offlineById, track));
-  const isDownloading = Boolean(track && isTrackDownloading(downloadingIds, track));
+  const offlineEntry = track
+    ? offlineById[track.identifier] ?? (track.uri ? offlineById[track.uri] : undefined)
+    : undefined;
+  const isDownloading = Boolean(
+    track && (downloadingIds[track.identifier] || (track.uri && downloadingIds[track.uri])),
+  );
 
   useEffect(() => {
     if (!menu) return;
@@ -148,33 +148,31 @@ export const TrackContextMenu: React.FC = () => {
           closeMenu();
         },
       },
-      ...(track.source !== 'local' && !track.isStream
+      ...(track.source !== 'local' && !track.localPath
         ? [
             {
               id: 'offline-download',
               label: isDownloading
-                ? 'Downloading for Offline…'
-                : isDownloaded
+                ? 'Downloading…'
+                : offlineEntry
                   ? 'Remove Offline Download'
                   : 'Download for Offline',
               icon: isDownloading ? (
-                <Loader2 size={14} className="animate-spin text-emerald-500" />
-              ) : isDownloaded ? (
-                <Trash2 size={14} />
+                <Loader2 size={14} className="animate-spin text-sky-500" />
+              ) : offlineEntry ? (
+                <Check size={14} className="text-emerald-500" />
               ) : (
                 <Download size={14} />
               ),
-              danger: isDownloaded,
               run: () => {
-                if (isDownloading) return;
-                if (isDownloaded) {
-                  void removeOfflineTrack(track);
-                } else {
+                if (offlineEntry) {
+                  void removeOfflineTrack(offlineEntry.cacheKey, cleanTitle);
+                } else if (!isDownloading) {
                   void downloadTrack(track);
                 }
                 closeMenu();
               },
-            } satisfies MenuActionItem,
+            },
           ]
         : []),
       {
@@ -222,14 +220,10 @@ export const TrackContextMenu: React.FC = () => {
   }, [
     track,
     isFavorited,
-    isDownloaded,
-    isDownloading,
     menu?.allowDismissFromHome,
     playTrack,
     closeMenu,
     toggleFavorite,
-    downloadTrack,
-    removeOfflineTrack,
     setCommandPaletteOpen,
     pushRoute,
     dismissTrack,

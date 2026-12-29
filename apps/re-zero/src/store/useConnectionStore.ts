@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DEFAULT_BRIDGE_URL,
+  inferBackgroundMediaKind,
   type AudioEngineStatus,
   type BridgeSettings,
   type DesktopPreferences,
@@ -9,12 +10,12 @@ import {
   type RemoteStatus,
 } from '@kaijin-re-zero/shared';
 import { apiClient } from '@/lib/apiClient';
+import { bakeCustomBackground } from '@/lib/backgroundBaker';
 import { localAudioEngine } from '@/lib/localAudioEngine';
-import { extractPaletteFromMediaUrl } from '@/lib/paletteExtractor';
 import { socketClient } from '@/lib/socketClient';
 import { useLibraryStore } from './useLibraryStore';
 import { usePlayerStore } from './usePlayerStore';
-import { isDarkTheme, isGlassTheme, useUiStore } from './useUiStore';
+import { isDarkTheme, useUiStore } from './useUiStore';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'unauthorized';
 
@@ -23,11 +24,10 @@ const LOCAL_PREFS_STORAGE_KEY = 're-zero-desktop-prefs';
 export const DEFAULT_CUSTOM_BACKGROUND: DesktopPreferences['customBackground'] = {
   enabled: false,
   imageFileName: null,
-  mediaType: 'image',
-  mimeType: null,
-  liveEnabled: true,
-  playbackSpeed: 1.0,
-  pauseWhenBackgrounded: true,
+  mediaKind: 'image',
+  posterFileName: null,
+  playbackRate: 1.0,
+  pauseWhenUnfocused: true,
   positionX: 50,
   positionY: 50,
   zoom: 100,
@@ -45,17 +45,18 @@ export const DEFAULT_PREFS: DesktopPreferences = {
   bridgeToken: '',
   theme: 'glass-dark',
   windowOpacity: 88,
-  blurIntensity: 20,
+  blurIntensity: 12,
   dynamicTintEnabled: true,
   dynamicTintIntensity: 65,
   texturePreset: 'none',
   textureIntensity: 35,
   customBackground: DEFAULT_CUSTOM_BACKGROUND,
   performanceMode: false,
-  efficiencyMode: 'off',
+  efficiencyMode: 'auto',
   minimizeToTray: false,
   startMinimized: false,
   keepBackendRunning: false,
+  alwaysShowProfilePicker: false,
   crossfadeEnabled: false,
   crossfadeDurationSec: 4,
   audioOutputDeviceId: 'default',
@@ -83,6 +84,12 @@ export const DEFAULT_PREFS: DesktopPreferences = {
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   },
+  discordRpcEnabled: true,
+  discordRpcActivityType: 'listening',
+  discordRpcShowTimestamps: true,
+  discordRpcHideWhenPaused: false,
+  discordRpcShowSourceButton: false,
+  discordRpcClientId: null,
 };
 
 function mergePrefs(raw?: Partial<DesktopPreferences> | null): DesktopPreferences {
@@ -108,6 +115,11 @@ function mergePrefs(raw?: Partial<DesktopPreferences> | null): DesktopPreference
     customBackground: {
       ...DEFAULT_CUSTOM_BACKGROUND,
       ...(raw.customBackground ?? {}),
+      mediaKind:
+        raw.customBackground?.mediaKind ??
+        ((raw.customBackground as { mediaType?: string } | undefined)?.mediaType === 'video'
+          ? 'video'
+          : inferBackgroundMediaKind(raw.customBackground?.imageFileName)),
       extractedPalette: raw.customBackground?.extractedPalette
         ? { ...raw.customBackground.extractedPalette }
         : DEFAULT_CUSTOM_BACKGROUND.extractedPalette,
@@ -213,8 +225,111 @@ interface ConnectionState {
   setAudioEngineStatus: (status: AudioEngineStatus | null) => void;
 
   updatePreferences: (patch: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
+  hydrateActiveProfilePreferences: (prefs: DesktopPreferences) => void;
   updateBridgeSettings: (patch: PatchSettingsRequest) => Promise<BridgeSettings | null>;
   setRemoteStatus: (status: RemoteStatus | null) => void;
+}
+
+let bgHydrateSeq = 0;
+
+export async function hydrateCustomBackground(
+  bg: DesktopPreferences['customBackground'],
+  theme: DesktopPreferences['theme'],
+): Promise<void> {
+  const seq = ++bgHydrateSeq;
+  const ui = useUiStore.getState();
+  const bgApi = window.reZero?.backgrounds;
+
+  if (!bg.enabled || !bg.imageFileName) {
+    // On Android, a pre-installed Live BG (e.g. Roccia/Zhao in active.json) may exist on disk
+    // before localStorage prefs record it or after upgrading from v2.0.8.
+    if (bgApi?.getActiveMeta) {
+      try {
+        const meta = await bgApi.getActiveMeta();
+        if (seq !== bgHydrateSeq) return;
+        if (meta?.active && meta.fileName && meta.dataUrl) {
+          ui.setCustomBackgroundDataUrl(meta.dataUrl);
+          ui.setCustomBackgroundBakedUrl(null);
+          ui.applyVisualPrefs({
+            customBackground: {
+              ...bg,
+              enabled: true,
+              imageFileName: meta.fileName,
+              mediaKind: meta.mediaKind ?? inferBackgroundMediaKind(meta.fileName),
+            },
+          });
+          return;
+        }
+      } catch {
+        // fall through to clear
+      }
+    }
+    ui.setCustomBackgroundDataUrl(null);
+    ui.setCustomBackgroundBakedUrl(null);
+    return;
+  }
+
+  const dark = isDarkTheme(theme);
+  if (!bgApi) return;
+
+  try {
+    const kind = bg.mediaKind === 'video' || bg.mediaKind === 'gif'
+      ? bg.mediaKind
+      : inferBackgroundMediaKind(bg.imageFileName);
+
+    if (kind === 'gif' || kind === 'video') {
+      const rawUrl = await bgApi.readDataUrl(bg.imageFileName);
+      if (seq !== bgHydrateSeq) return;
+      ui.setCustomBackgroundDataUrl(rawUrl);
+      const posterSrc = bg.posterFileName ?? bg.imageFileName;
+      const cachedBaked = await bgApi.readBakedDataUrl?.(
+        posterSrc,
+        bg.blurPx,
+        bg.dimPercent,
+        dark,
+      );
+      if (seq !== bgHydrateSeq) return;
+      ui.setCustomBackgroundBakedUrl(cachedBaked ?? null);
+      return;
+    }
+
+    const cachedBaked = await bgApi.readBakedDataUrl?.(
+      bg.imageFileName,
+      bg.blurPx,
+      bg.dimPercent,
+      dark,
+    );
+    if (seq !== bgHydrateSeq) return;
+    if (cachedBaked) {
+      ui.setCustomBackgroundBakedUrl(cachedBaked);
+      return;
+    }
+
+    const raw = await bgApi.readDataUrl(bg.imageFileName);
+    if (seq !== bgHydrateSeq) return;
+    ui.setCustomBackgroundDataUrl(raw);
+    if (!raw) {
+      ui.setCustomBackgroundBakedUrl(null);
+      return;
+    }
+
+    const baked = await bakeCustomBackground(raw, {
+      blurPx: bg.blurPx,
+      dimPercent: bg.dimPercent,
+      dark,
+    });
+    if (seq !== bgHydrateSeq) return;
+    if (baked?.dataUrl) {
+      ui.setCustomBackgroundBakedUrl(baked.dataUrl);
+      void bgApi
+        .saveBaked?.(bg.imageFileName, baked.dataUrl, bg.blurPx, bg.dimPercent, dark)
+        .catch(() => undefined);
+    }
+  } catch {
+    if (seq === bgHydrateSeq) {
+      useUiStore.getState().setCustomBackgroundBakedUrl(null);
+    }
+  }
 }
 
 export const useConnectionStore = create<ConnectionState>((set, get) => ({
@@ -259,47 +374,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       customBackground: prefs.customBackground,
       performanceMode: prefs.performanceMode,
     });
-    if (prefs.customBackground.enabled && prefs.customBackground.imageFileName) {
-      void window.reZero?.backgrounds
-        ?.readDataUrl(prefs.customBackground.imageFileName)
-        .then((dataUrl) => {
-          useUiStore.getState().setCustomBackgroundDataUrl(dataUrl);
-        })
-        .catch(() => undefined);
-    } else if (!prefs.customBackground.imageFileName && window.reZero?.backgrounds?.getActiveMeta) {
-      void window.reZero.backgrounds
-        .getActiveMeta()
-        .then(async (meta) => {
-          if (!meta?.active || !meta.fileName || !meta.dataUrl) return;
-          useUiStore.getState().setCustomBackgroundDataUrl(meta.dataUrl);
-          const mediaType: 'image' | 'video' =
-            meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image');
-          const palette = await extractPaletteFromMediaUrl(
-            meta.dataUrl,
-            mediaType,
-            isDarkTheme(prefs.theme),
-          ).catch(() => null);
-          const nextTheme = isGlassTheme(prefs.theme)
-            ? prefs.theme
-            : isDarkTheme(prefs.theme)
-              ? 'glass-dark'
-              : 'glass-light';
-          await get().updatePreferences({
-            theme: nextTheme,
-            customBackground: {
-              ...prefs.customBackground,
-              enabled: true,
-              imageFileName: meta.fileName,
-              mediaType,
-              mimeType: meta.mimeType ?? (mediaType === 'video' ? 'video/mp4' : 'image/png'),
-              liveEnabled: true,
-              dimPercent: 30,
-              extractedPalette: palette,
-            },
-          });
-        })
-        .catch(() => undefined);
-    }
+    void hydrateCustomBackground(prefs.customBackground, prefs.theme);
     usePlayerStore.getState().setAutoplay(prefs.autoplayEnabled);
     usePlayerStore.getState().hydrateSpeedFx(prefs.speedFx);
     syncLocalAudioFromPrefs(prefs, { applyOutputDevice: true });
@@ -370,11 +445,23 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         set({ status: 'connected', lastError: null });
         usePlayerStore.getState().setBridgeConnected(true);
         void get().checkHealth();
-        void usePlayerStore.getState().fetchEqPresets();
-        void useLibraryStore.getState().fetchAll();
-        if (get().preferences.startupPlaybackContext !== 'empty') {
-          void usePlayerStore.getState().restoreSavedSession();
-        }
+        void (async () => {
+          const { useProfileStore } = await import('./useProfileStore');
+          const profileState = useProfileStore.getState();
+          if (!profileState.initialized) {
+            await profileState.initialize(Boolean(get().preferences.alwaysShowProfilePicker));
+          }
+          // Wait until user selects a profile if the post-launch picker is open
+          if (useProfileStore.getState().pickerOpen) {
+            return;
+          }
+          useLibraryStore.getState().resetForProfile(useProfileStore.getState().activeProfileId);
+          void usePlayerStore.getState().fetchEqPresets();
+          void useLibraryStore.getState().fetchAll();
+          if (get().preferences.startupPlaybackContext !== 'empty') {
+            void usePlayerStore.getState().restoreSavedSession();
+          }
+        })();
       },
       onDisconnect: (reason) => {
         if (get().status !== 'unauthorized') {
@@ -430,6 +517,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       onRemoteCommand: (command) => {
         void usePlayerStore.getState().handleRemoteCommand(command);
       },
+      onBackgroundReconcile: ({ player, queue }) => {
+        usePlayerStore.getState().reconcileFromNativeEngine(player, queue);
+      },
     });
   },
 
@@ -484,6 +574,12 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       performanceMode: next.performanceMode,
     });
 
+    const themePolarityChanged =
+      patch.theme !== undefined && isDarkTheme(next.theme) !== isDarkTheme(prev.theme);
+    if (themePolarityChanged && next.customBackground.enabled && next.customBackground.imageFileName) {
+      void hydrateCustomBackground(next.customBackground, next.theme);
+    }
+
     if (patch.autoplayEnabled !== undefined && patch.autoplayEnabled !== prev.autoplayEnabled) {
       usePlayerStore.getState().setAutoplay(next.autoplayEnabled);
     }
@@ -507,6 +603,30 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     }
 
     return next;
+  },
+
+  hydrateActiveProfilePreferences: (rawPrefs) => {
+    const next = mergePrefs(rawPrefs);
+    set({ preferences: next });
+
+    useUiStore.getState().applyVisualPrefs({
+      theme: next.theme,
+      windowOpacity: next.windowOpacity,
+      blurIntensity: next.blurIntensity,
+      dynamicTintEnabled: next.dynamicTintEnabled,
+      dynamicTintIntensity: next.dynamicTintIntensity,
+      texturePreset: next.texturePreset,
+      textureIntensity: next.textureIntensity,
+      customBackground: next.customBackground,
+      performanceMode: next.performanceMode,
+    });
+
+    void hydrateCustomBackground(next.customBackground, next.theme);
+
+    usePlayerStore.getState().setAutoplay(next.autoplayEnabled);
+    usePlayerStore.getState().hydrateSpeedFx(next.speedFx);
+    syncLocalAudioFromPrefs(next, { applyOutputDevice: false });
+    syncDeviceChangePauseListener(next.pauseOnDeviceChange, () => get().preferences);
   },
 
   updateBridgeSettings: async (patch) => {

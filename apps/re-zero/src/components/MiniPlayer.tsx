@@ -261,7 +261,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
         {track && (
           <div className="pointer-events-none absolute inset-x-5 bottom-[5px] h-[3px] overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.11]">
             <div
-              className="h-full w-full origin-left rounded-full will-change-transform transition-transform duration-200 ease-linear"
+              className="h-full w-full origin-left rounded-full transition-transform duration-200 ease-linear"
               style={{
                 transform: `scaleX(${track.isStream ? 1 : progressRatio})`,
                 background: dark ? accentDarkEdge : accentLightEdge,
@@ -293,7 +293,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
             {track ? cleanTitle : 'Nothing Playing'}
           </p>
           <p className="mt-0.5 truncate text-[11px] text-[#6E6E73] dark:text-[#98989F]">
-            {track ? cleanArtist : 'SpotiMobai Mini Player'}
+            {track ? cleanArtist : 'Spotibai Mini Player'}
           </p>
         </div>
 
@@ -364,7 +364,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
           <div className="relative flex flex-1 items-center">
             <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.12] dark:bg-white/[0.18]">
               <div
-                className={`h-full w-full origin-left rounded-full will-change-transform ${
+                className={`h-full w-full origin-left rounded-full ${
                   isVolumeBoosted
                     ? 'bg-amber-500'
                     : 'bg-[#111111] dark:bg-[#F5F5F7]'
@@ -393,8 +393,8 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
           whileTap={{ scale: 0.9 }}
           type="button"
           onClick={() => void handleExpand()}
-          title="Expand SpotiMobai"
-          aria-label="Expand SpotiMobai"
+          title="Expand Spotibai"
+          aria-label="Expand Spotibai"
           className="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[#111111] transition-colors hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.15]"
         >
           <Maximize2 size={12.5} />

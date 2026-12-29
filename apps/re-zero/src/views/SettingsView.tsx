@@ -4,7 +4,10 @@ import {
   type AudioEngineStatus,
   type CacheMaxSizeGb,
   type DiagnosticsSnapshot,
+  type DiscordRpcActivityType,
+  type DiscordRpcStatus,
   type DoubleClickTrackAction,
+  type EfficiencyMode,
   type HotkeysConfig,
   type LogEntry,
   type LogLevel,
@@ -15,15 +18,21 @@ import {
   type TexturePreset,
   type ThemeMode,
   type YtDlpCheckUpdateResponse,
+  sanitizeArtistName,
+  sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import {
   AlertTriangle,
   Check,
+  Cloud,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
+  LogOut,
+  Mail,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -35,8 +44,9 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
-import { SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
+import { DiscordMark, SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
 import {
   SolidActivityIcon,
   SolidDatabaseIcon,
@@ -50,26 +60,29 @@ import {
 import { LiquidMorphPill, LiquidMorphView } from '@/components/LiquidMorph';
 import { ThemePreviewCard } from '@/components/ThemePreviewCard';
 import { apiClient } from '@/lib/apiClient';
-import { formatFileSize } from '@/lib/format';
+import { bakeCustomBackground } from '@/lib/backgroundBaker';
+import { formatFileSize, formatTime, resolveArtworkUrl } from '@/lib/format';
 import { localAudioEngine, type LocalAudioDiagnostics } from '@/lib/localAudioEngine';
-import { extractPaletteFromMediaUrl } from '@/lib/paletteExtractor';
+import { resolveCustomBackgroundMediaKind } from '@/lib/liveBackground';
+import { extractPaletteFromDataUrl } from '@/lib/paletteExtractor';
 import {
   ALL_SETTINGS_ITEMS,
   filterSettingsNav,
   type SettingsSectionId,
 } from '@/lib/settingsSearch';
 import { socketClient } from '@/lib/socketClient';
-import { isEmbeddedRustRuntime, isMobileRuntime } from '@/mobile/mode';
-import type { NativeRustEngineInfo } from '@/mobile/nativePlugin';
-import type { LiveBgLibraryItem } from '@/types/electron';
+import { isMobileRuntime } from '@/mobile/mode';
+import { useCloudStore } from '@/store/useCloudStore';
 import {
   DEFAULT_CUSTOM_BACKGROUND,
   DEFAULT_PREFS,
+  hydrateCustomBackground,
   useConnectionStore,
 } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
-import { isDarkTheme, isGlassTheme, useUiStore } from '@/store/useUiStore';
+import { useProfileStore } from '@/store/useProfileStore';
+import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 
 const THEME_PRESETS: Array<{ id: ThemeMode; title: string; subtitle: string }> = [
   { id: 'light', title: 'Light', subtitle: 'Crisp alabaster & soft gray' },
@@ -209,8 +222,14 @@ function renderSectionIcon(id: SettingsSectionId): React.ReactNode {
       return <SolidPaletteIcon size={14} />;
     case 'desktop':
       return <SolidDesktopIcon size={14} />;
+    case 'performance':
+      return <Zap size={14} strokeWidth={2.2} />;
+    case 'account':
+      return <Cloud size={14} strokeWidth={2.2} />;
     case 'sources':
       return <Radio size={14} strokeWidth={2.2} />;
+    case 'discord':
+      return <DiscordMark size={14} />;
     case 'remote':
       return <SolidRemoteIcon size={14} />;
     case 'cache':
@@ -272,6 +291,7 @@ interface SliderControlProps {
   step?: number;
   disabled?: boolean;
   onChange: (val: number) => void;
+  onCommit?: (val: number) => void;
 }
 
 const SliderControl: React.FC<SliderControlProps> = ({
@@ -283,6 +303,7 @@ const SliderControl: React.FC<SliderControlProps> = ({
   step = 1,
   disabled,
   onChange,
+  onCommit,
 }) => {
   const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
   return (
@@ -310,6 +331,9 @@ const SliderControl: React.FC<SliderControlProps> = ({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number(e.target.value))}
+          onPointerUp={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
+          onKeyUp={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
+          onBlur={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
           className="rz-range relative z-10 w-full"
         />
       </div>
@@ -321,15 +345,7 @@ interface SettingsViewProps {
   initialSection?: SettingsSectionId;
 }
 
-/** Desktop-only settings sections that are hidden in the Android / mobile shell. */
-const MOBILE_HIDDEN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
-  'shortcuts',
-  'desktop',
-  'remote',
-]);
-
 export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) => {
-  const [mobile] = useState(() => isMobileRuntime());
   const preferences = useConnectionStore((s) => s.preferences);
   const status = useConnectionStore((s) => s.status);
   const lastError = useConnectionStore((s) => s.lastError);
@@ -351,20 +367,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const fetchCachedTracks = useLibraryStore((s) => s.fetchCachedTracks);
 
   const player = usePlayerStore((s) => s.player);
+  const displayPositionMs = usePlayerStore((s) => s.displayPositionMs);
   const pushToast = useUiStore((s) => s.pushToast);
   const goBack = useUiStore((s) => s.goBack);
   const canGoBack = useUiStore((s) => s.canGoBack);
   const pushRoute = useUiStore((s) => s.pushRoute);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
+  const efficiencyState = useUiStore((s) => s.efficiencyState);
+  const setEfficiencyState = useUiStore((s) => s.setEfficiencyState);
   const customBackgroundDataUrl = useUiStore((s) => s.customBackgroundDataUrl);
   const setCustomBackgroundDataUrl = useUiStore((s) => s.setCustomBackgroundDataUrl);
+  const cloudStatus = useCloudStore((s) => s.status);
+  const cloudBusy = useCloudStore((s) => s.busy);
+  const openAuthModal = useCloudStore((s) => s.openAuthModal);
+  const syncCloudNow = useCloudStore((s) => s.syncNow);
+  const setCloudSyncOptions = useCloudStore((s) => s.setSyncOptions);
+  const resendCloudVerification = useCloudStore((s) => s.sendVerification);
+  const logoutCloud = useCloudStore((s) => s.logout);
+  const deleteCloudAccount = useCloudStore((s) => s.deleteAccount);
 
+  const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
   const [bgUploading, setBgUploading] = useState(false);
+  const [bgLibrary, setBgLibrary] = useState<
+    Array<{
+      id: string;
+      label: string;
+      subtitle?: string;
+      fileName: string;
+      dataUrl: string;
+      mediaKind: 'image' | 'gif' | 'video';
+      mimeType: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    const listFn = window.reZero?.backgrounds?.listLibrary;
+    if (!listFn) return;
+    let active = true;
+    void listFn()
+      .then((items) => {
+        if (active && Array.isArray(items)) setBgLibrary(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    initialSection && !(mobile && MOBILE_HIDDEN_SECTIONS.has(initialSection))
-      ? initialSection
-      : 'playback',
+    initialSection ?? 'playback',
   );
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -382,11 +433,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
   const [ytDlpFeedback, setYtDlpFeedback] = useState<string | null>(null);
 
+  // Discord Rich Presence state
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
+  const [discordClientIdInput, setDiscordClientIdInput] = useState(
+    preferences.discordRpcClientId ?? '',
+  );
+  const [savingDiscordId, setSavingDiscordId] = useState(false);
+
   useEffect(() => {
-    if (initialSection && !(mobile && MOBILE_HIDDEN_SECTIONS.has(initialSection))) {
+    setDiscordClientIdInput(preferences.discordRpcClientId ?? '');
+  }, [preferences.discordRpcClientId]);
+
+  useEffect(() => {
+    if (activeSection !== 'discord') return;
+    let active = true;
+    const rpcApi = window.reZero?.discordRpc;
+    if (!rpcApi) return;
+    void rpcApi
+      .getStatus()
+      .then((s) => {
+        if (active) setDiscordStatus(s);
+      })
+      .catch(() => undefined);
+    const unsub = rpcApi.onStatusChange((s) => {
+      if (active) setDiscordStatus(s);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [activeSection]);
+
+  useEffect(() => {
+    if (initialSection) {
       setActiveSection(initialSection);
     }
-  }, [initialSection, mobile]);
+  }, [initialSection]);
 
   useEffect(() => {
     if (audioEngineStatus) {
@@ -429,21 +511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [defaultMusicDir, setDefaultMusicDir] = useState<string>('');
 
-  const filteredGroups = useMemo(() => {
-    const groups = filterSettingsNav(searchQuery);
-    if (!mobile) return groups;
-    return groups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => !MOBILE_HIDDEN_SECTIONS.has(item.id)),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [searchQuery, mobile]);
-
-  const mobileSectionItems = useMemo(
-    () => filteredGroups.flatMap((group) => group.items),
-    [filteredGroups],
-  );
+  const filteredGroups = useMemo(() => filterSettingsNav(searchQuery), [searchQuery]);
 
   // Keep activeSection visible when search narrows the list
   useEffect(() => {
@@ -492,13 +560,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   };
 
   useEffect(() => {
+    if (activeSection !== 'playback') return;
     void enumerateOutputDevices();
     const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
     if (!mediaDevices?.addEventListener) return;
     const onDeviceChange = () => void enumerateOutputDevices();
     mediaDevices.addEventListener('devicechange', onDeviceChange);
     return () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
-  }, []);
+  }, [activeSection]);
 
   useEffect(() => {
     let mounted = true;
@@ -525,44 +594,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
       setDefaultVolume(bridgeSettings.defaultVolume);
     }
   }, [bridgeSettings]);
-
-  const [rustMetrics, setRustMetrics] = useState<NativeRustEngineInfo | null>(null);
-  const [bgLibrary, setBgLibrary] = useState<LiveBgLibraryItem[]>([]);
-
-  useEffect(() => {
-    if (activeSection !== 'appearance') return;
-    let active = true;
-    void window.reZero?.backgrounds
-      ?.listLibrary?.()
-      .then((items) => {
-        if (active && Array.isArray(items)) setBgLibrary(items);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [activeSection]);
-
-  useEffect(() => {
-    if (!mobile || (activeSection !== 'diagnostics' && activeSection !== 'about')) return;
-    let active = true;
-    void (async () => {
-      try {
-        const rt = await window.reZero?.audioSource?.getRuntimeUrl?.();
-        const base = rt?.bridgeUrl || window.location.origin;
-        const res = await fetch(`${base}/api/rust/health`);
-        if (res.ok && active) {
-          const data = (await res.json()) as NativeRustEngineInfo;
-          setRustMetrics(data);
-        }
-      } catch {
-        // ignore when offline or unsupported
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [mobile, activeSection]);
 
   // Fetch Sources & Spotify status when opening Sources section
   useEffect(() => {
@@ -688,7 +719,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handlePickMusicFolder = async () => {
     if (!window.reZero?.pickMusicFolder) {
-      pushToast('warning', 'Native folder picker is available in the SpotiMobai desktop app');
+      pushToast('warning', 'Native folder picker is available in the Spotibai desktop app');
       return;
     }
     const picked = await window.reZero.pickMusicFolder();
@@ -766,7 +797,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handleOpenCacheFolder = async () => {
     if (!window.reZero?.openCacheFolder) {
-      pushToast('warning', 'Cache folder can only be opened in the SpotiMobai desktop app');
+      pushToast('warning', 'Cache folder can only be opened in the Spotibai desktop app');
       return;
     }
     const ok = await window.reZero.openCacheFolder();
@@ -1071,50 +1102,193 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     });
   };
 
+  const captureVideoFrame0Poster = (mediaUrl: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'auto';
+      video.crossOrigin = 'anonymous';
+      let settled = false;
+
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        video.onloadeddata = null;
+        video.onerror = null;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      };
+
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Timed out reading MP4 video frame'));
+      }, 10_000);
+
+      video.onloadeddata = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          const vw = video.videoWidth || 0;
+          const vh = video.videoHeight || 0;
+          if (vw <= 0 || vh <= 0) {
+            cleanup();
+            reject(new Error('Unsupported MP4 codec'));
+            return;
+          }
+          const scale = Math.min(1, 1920 / Math.max(vw, vh));
+          const cw = Math.max(1, Math.round(vw * scale));
+          const ch = Math.max(1, Math.round(vh * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            canvas.width = 0;
+            canvas.height = 0;
+            cleanup();
+            reject(new Error('Canvas 2D unavailable'));
+            return;
+          }
+          ctx.drawImage(video, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL('image/webp', 0.88);
+          canvas.width = 0;
+          canvas.height = 0;
+          cleanup();
+          resolve(dataUrl);
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
+      };
+
+      video.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Unsupported MP4 codec'));
+      };
+
+      video.src = mediaUrl;
+    });
+
   const handleUploadCustomBackground = async () => {
     if (!window.reZero?.backgrounds?.pickAndImport) {
-      pushToast('error', 'Custom background upload is not available in this environment.');
+      pushToast('error', 'Custom background upload requires the desktop app.');
       return;
     }
     setBgUploading(true);
     try {
       const res = await window.reZero.backgrounds.pickAndImport();
       if (res.canceled) return;
-      if (!res.ok || !res.fileName || !res.dataUrl) {
+      const mediaUrl = res.mediaUrl || res.dataUrl;
+      if (!res.ok || !res.fileName || !mediaUrl) {
         pushToast('error', res.error || 'Failed to import background media.');
         return;
       }
 
-      const mediaType: 'image' | 'video' =
-        res.mediaType ??
-        (/\.(mp4|m4v|webm)$/i.test(res.fileName) ? 'video' : 'image');
+      const dark = isDarkTheme(preferences.theme);
+      const mediaKind = res.mediaKind ?? resolveCustomBackgroundMediaKind({
+        mediaKind: 'image',
+        imageFileName: res.fileName,
+      });
 
-      const palette = await extractPaletteFromMediaUrl(
-        res.dataUrl,
-        mediaType,
-        isDarkTheme(preferences.theme),
-      );
-      setCustomBackgroundDataUrl(res.dataUrl);
-      await updatePreferences({
-        customBackground: {
+      if (mediaKind === 'video') {
+        let posterRes: {
+          ok: boolean;
+          error?: string;
+          posterFileName?: string | null;
+          posterUrl?: string | null;
+          bakedPosterUrl?: string | null;
+          extractedPalette?: typeof preferences.customBackground.extractedPalette;
+        } | null = null;
+        if (window.reZero.backgrounds.savePosterAndPalette) {
+          let posterDataUrl: string;
+          try {
+            posterDataUrl = await captureVideoFrame0Poster(mediaUrl);
+          } catch {
+            await window.reZero.backgrounds.clear?.();
+            pushToast('error', 'Unsupported MP4 codec — please use H.264/AVC MP4');
+            return;
+          }
+          posterRes = await window.reZero.backgrounds.savePosterAndPalette(
+            res.fileName,
+            posterDataUrl,
+            preferences.customBackground.blurPx,
+            preferences.customBackground.dimPercent,
+            dark,
+          );
+        }
+        setCustomBackgroundDataUrl(mediaUrl);
+        useUiStore.getState().setCustomBackgroundBakedUrl(posterRes?.bakedPosterUrl ?? posterRes?.posterUrl ?? null);
+        const nextBg = {
           ...preferences.customBackground,
           enabled: true,
           imageFileName: res.fileName,
-          mediaType,
-          mimeType: res.mimeType ?? null,
-          liveEnabled: true,
+          mediaKind: 'video' as const,
+          posterFileName: posterRes?.posterFileName ?? null,
+          playbackRate: preferences.customBackground.playbackRate ?? 1.0,
+          pauseWhenUnfocused: preferences.customBackground.pauseWhenUnfocused ?? true,
           accentOverride: null,
           surfaceOverride: null,
           textOverride: null,
-          extractedPalette: palette,
-        },
-      });
-      pushToast(
-        'success',
-        mediaType === 'video' || res.animated
-          ? 'Live background applied with WCAG AA color sync'
-          : 'Custom background applied with WCAG AA color sync',
-      );
+          extractedPalette: posterRes?.extractedPalette ?? null,
+        };
+        await updatePreferences({ customBackground: nextBg });
+        pushToast('success', 'Live MP4 background applied');
+        return;
+      }
+
+      if (mediaKind === 'gif') {
+        setCustomBackgroundDataUrl(mediaUrl);
+        useUiStore
+          .getState()
+          .setCustomBackgroundBakedUrl(res.bakedPosterUrl ?? res.posterUrl ?? null);
+        const nextBg = {
+          ...preferences.customBackground,
+          enabled: true,
+          imageFileName: res.fileName,
+          mediaKind: 'gif' as const,
+          posterFileName: res.posterFileName ?? null,
+          pauseWhenUnfocused: preferences.customBackground.pauseWhenUnfocused ?? true,
+          accentOverride: null,
+          surfaceOverride: null,
+          textOverride: null,
+          extractedPalette: res.extractedPalette ?? null,
+        };
+        await updatePreferences({ customBackground: nextBg });
+        pushToast('success', 'Live GIF background applied with WCAG AA color sync');
+        return;
+      }
+
+      const palette = await extractPaletteFromDataUrl(mediaUrl, dark);
+      setCustomBackgroundDataUrl(mediaUrl);
+      const nextBg = {
+        ...preferences.customBackground,
+        enabled: true,
+        imageFileName: res.fileName,
+        mediaKind: 'image' as const,
+        posterFileName: null,
+        accentOverride: null,
+        surfaceOverride: null,
+        textOverride: null,
+        extractedPalette: palette,
+      };
+      const baked = await bakeCustomBackground(mediaUrl, {
+        blurPx: nextBg.blurPx,
+        dimPercent: nextBg.dimPercent,
+        dark,
+      }).catch(() => null);
+      if (baked?.dataUrl) {
+        useUiStore.getState().setCustomBackgroundBakedUrl(baked.dataUrl);
+        void window.reZero?.backgrounds
+          ?.saveBaked?.(res.fileName, baked.dataUrl, nextBg.blurPx, nextBg.dimPercent, dark)
+          .catch(() => undefined);
+      }
+      await updatePreferences({ customBackground: nextBg });
+      pushToast('success', 'Custom background applied with WCAG AA color sync');
     } catch (err) {
       pushToast(
         'error',
@@ -1125,48 +1299,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     }
   };
 
-  const handleSelectLibraryBackground = async (item: LiveBgLibraryItem) => {
-    setBgUploading(true);
-    try {
-      setCustomBackgroundDataUrl(item.dataUrl);
-      const palette = await extractPaletteFromMediaUrl(
-        item.dataUrl,
-        item.mediaType,
-        isDarkTheme(preferences.theme),
-      ).catch(() => null);
-      const nextTheme = isGlassTheme(preferences.theme)
-        ? preferences.theme
-        : isDarkTheme(preferences.theme)
-          ? 'glass-dark'
-          : 'glass-light';
-      await updatePreferences({
-        theme: nextTheme,
-        customBackground: {
-          ...preferences.customBackground,
-          enabled: true,
-          imageFileName: item.fileName,
-          mediaType: item.mediaType,
-          mimeType: item.mimeType,
-          liveEnabled: true,
-          accentOverride: null,
-          surfaceOverride: null,
-          textOverride: null,
-          extractedPalette: palette,
-        },
-      });
-      pushToast('success', `Switched Live BG to ${item.label}`);
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error ? err.message : 'Could not apply saved live background.',
-      );
-    } finally {
-      setBgUploading(false);
-    }
-  };
-
   const handleRemoveCustomBackground = async () => {
     await window.reZero?.backgrounds?.clear?.();
+    useUiStore.getState().setCustomBackgroundPreviewing(false);
     setCustomBackgroundDataUrl(null);
     await updatePreferences({
       customBackground: { ...DEFAULT_CUSTOM_BACKGROUND },
@@ -1174,8 +1309,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
     pushToast('info', 'Custom background removed');
   };
 
+  const handleSetEfficiencyMode = async (mode: EfficiencyMode) => {
+    if (window.reZero?.efficiency?.setMode) {
+      try {
+        const nextState = await window.reZero.efficiency.setMode(mode);
+        setEfficiencyState(nextState);
+        document.documentElement.classList.toggle('rz-efficiency-mode', nextState.active);
+      } catch {
+        // Fall through to preferences save
+      }
+    }
+    await updatePreferences({
+      efficiencyMode: mode,
+      performanceMode: mode === 'on',
+    });
+    pushToast(
+      'success',
+      mode === 'auto'
+        ? 'Efficiency Mode set to Automatic'
+        : mode === 'on'
+          ? 'Efficiency Mode enabled'
+          : 'Efficiency Mode turned off',
+    );
+  };
+
+  const efficiencyModeValue: EfficiencyMode =
+    efficiencyState?.mode ?? preferences.efficiencyMode ?? (preferences.performanceMode ? 'on' : 'auto');
+  const efficiencyReasonLabel = (() => {
+    if (!efficiencyState?.active) return 'Standby — Full Quality';
+    switch (efficiencyState.reason) {
+      case 'manual':
+        return 'Active — Manual';
+      case 'battery':
+        return 'Active — Battery';
+      case 'power-saver':
+        return 'Active — Power Saver';
+      case 'fullscreen-game':
+        return 'Active — Fullscreen Game';
+      case 'unfocused':
+        return 'Active — Unfocused';
+      default:
+        return 'Active';
+    }
+  })();
+
   return (
-    <div className="rz-settings-root flex h-full min-h-0 w-full overflow-hidden">
+    <div className="flex h-full min-h-0 w-full overflow-hidden">
       {/* Left Split-Pane Navigation Sidebar */}
       <aside className="rz-settings-sidebar flex w-[236px] shrink-0 flex-col border-r border-black/[0.06] bg-black/[0.015] p-3.5 dark:border-white/[0.07] dark:bg-white/[0.015]">
         {/* Search settings input */}
@@ -1205,7 +1384,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
         </div>
 
         {/* Grouped Navigation */}
-        <nav className="rz-scroll flex-1 space-y-4 overflow-y-auto pr-0.5" aria-label="Settings sections">
+        <nav className="rz-scroll flex-1 space-y-3 overflow-y-auto pr-0.5" aria-label="Settings sections">
           {filteredGroups.length === 0 ? (
             <div className="px-2 py-8 text-center text-[12px] text-[#6E6E73] dark:text-[#98989F]">
               No matching settings
@@ -1213,7 +1392,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
           ) : (
             filteredGroups.map((group) => (
               <div key={group.id}>
-                <p className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-[#6E6E73] dark:text-[#8E8E96]">
+                <p className="mb-1 px-2.5 text-[11px] font-semibold tracking-wide text-[#6E6E73] dark:text-[#8E8E96]">
                   {group.label}
                 </p>
                 <div className="flex flex-col gap-0.5">
@@ -1224,7 +1403,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         key={item.id}
                         type="button"
                         onClick={() => setActiveSection(item.id)}
-                        className={`relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition ${
+                        className={`relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] font-medium transition ${
                           active
                             ? 'text-[#111111] font-semibold dark:text-[#F5F5F7]'
                             : 'text-[#55555B] hover:bg-black/[0.04] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:bg-white/[0.06] dark:hover:text-[#F5F5F7]'
@@ -1262,71 +1441,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
             <span className={`h-2 w-2 shrink-0 rounded-full ${statusPill.dot}`} />
             <div className="min-w-0">
               <p className="truncate text-[12px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                SpotiMobai
+                Spotibai
               </p>
               <p className="truncate text-[10.5px] text-[#6E6E73] dark:text-[#98989F]">
-                {isEmbeddedRustRuntime() ? 'Rust Core' : 'Kaijin'} • {statusPill.text}
+                Kaijin • {statusPill.text}
               </p>
             </div>
           </div>
           <span className="text-[10.5px] font-semibold tabular-nums text-[#6E6E73] dark:text-[#8E8E96]">
-            v2.0.8
+            v3.0.0
           </span>
         </div>
       </aside>
 
       {/* Right Detail Pane */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Mobile: compact searchable section picker replacing the split-pane sidebar */}
-        {mobile && (
-          <div className="rz-settings-mobile-nav shrink-0 border-b border-black/[0.06] px-3 pb-2.5 pt-3 dark:border-white/[0.07]">
-            <div className="relative mb-2">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73] dark:text-[#98989F]"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search settings..."
-                aria-label="Search settings"
-                className="h-9 w-full rounded-xl border border-black/[0.07] bg-black/[0.04] pl-8 pr-8 text-[13px] text-[#111111] placeholder:text-[#6E6E73] outline-none transition focus:border-black/25 focus:bg-white dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:placeholder:text-[#98989F] dark:focus:border-white/25 dark:focus:bg-[#1E1E22]"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-[#6E6E73] hover:text-[#111111] dark:text-[#98989F] dark:hover:text-white"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
-              {mobileSectionItems.map((item) => {
-                const active = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveSection(item.id)}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
-                      active
-                        ? 'bg-[#111111] text-white dark:bg-[#F5F5F7] dark:text-[#111111]'
-                        : 'bg-black/[0.045] text-[#55555B] dark:bg-white/[0.07] dark:text-[#A1A1AA]'
-                    }`}
-                  >
-                    {renderSectionIcon(item.id)}
-                    {item.title}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {/* Sticky Detail Header */}
         <div className="rz-settings-header flex shrink-0 items-start justify-between gap-4 border-b border-black/[0.05] px-8 py-5 dark:border-white/[0.06]">
           <div>
@@ -1348,8 +1477,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
           </button>
         </div>
 
+        {/* Mobile horizontal section picker */}
+        {isMobileRuntime() && (
+          <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-black/[0.05] px-3 py-2 dark:border-white/[0.06]">
+            {filteredGroups.flatMap((group) =>
+              group.items.map((item) => {
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveSection(item.id)}
+                    className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold whitespace-nowrap transition ${
+                      active
+                        ? 'bg-[#111111] text-white dark:bg-[#F5F5F7] dark:text-[#111111]'
+                        : 'bg-black/[0.045] text-[#6E6E73] dark:bg-white/[0.07] dark:text-[#98989F]'
+                    }`}
+                  >
+                    {renderSectionIcon(item.id)}
+                    <span>{item.title}</span>
+                  </button>
+                );
+              }),
+            )}
+          </div>
+        )}
+
         {/* Scrollable Detail Content */}
-        <div className="rz-settings-scroll rz-scroll flex-1 overflow-y-auto px-8 py-6">
+        <div className="rz-scroll rz-settings-scroll flex-1 overflow-y-auto px-8 py-6">
           <LiquidMorphView
             morphKey={activeSection}
             intensity="standard"
@@ -1632,7 +1787,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   checked={preferences.globalMediaKeysEnabled}
                   onChange={(v) => void applyHotkeysConfig(preferences.hotkeys, v)}
                   label="Enable Global Media Shortcuts"
-                  description="Control SpotiMobai even while gaming or focused in other apps."
+                  description="Control Spotibai even while gaming or focused in other apps."
                 />
 
                 <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
@@ -1729,10 +1884,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                   <SliderControl
                     label="Backdrop Blur Intensity"
-                    valueLabel={`${preferences.blurIntensity}px`}
-                    value={preferences.blurIntensity}
+                    valueLabel={`${Math.min(16, preferences.blurIntensity)}px`}
+                    value={Math.min(16, preferences.blurIntensity)}
                     min={8}
-                    max={32}
+                    max={16}
                     disabled={preferences.performanceMode}
                     onChange={(v) => void updatePreferences({ blurIntensity: v })}
                   />
@@ -1753,60 +1908,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     onChange={(v) => void updatePreferences({ dynamicTintIntensity: v })}
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
-                  <ToggleSwitch
-                    checked={preferences.performanceMode}
-                    onChange={(v) => void updatePreferences({ performanceMode: v })}
-                    label="Always-On Performance Mode"
-                    description="Permanently disable backdrop blur and ambient animations to minimize GPU load."
-                  />
-                </div>
-
-                {/* Efficiency Mode */}
-                <div className={`${cardCls} flex flex-col gap-3`}>
-                  <div>
-                    <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                      Efficiency Mode
-                    </p>
-                    <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                      Lower CPU use on battery. Replaces blur with solid tinted surfaces, shows a
-                      static wave and reduces motion. All features stay available.
-                    </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[13px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Efficiency & GPU Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Managed in Performance settings ({efficiencyReasonLabel}).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('performance')}
+                      className="shrink-0 rounded-xl bg-black/[0.06] px-3 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Configure
+                    </button>
                   </div>
-                  <div
-                    role="radiogroup"
-                    aria-label="Efficiency Mode"
-                    className="flex w-fit items-center gap-1 rounded-full bg-black/[0.05] p-0.5 dark:bg-white/[0.08]"
-                  >
-                    {(
-                      [
-                        { id: 'off', label: 'Off' },
-                        { id: 'on', label: 'On' },
-                        { id: 'auto', label: 'Automatic' },
-                      ] as const
-                    ).map((option) => {
-                      const active = (preferences.efficiencyMode ?? 'off') === option.id;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => void updatePreferences({ efficiencyMode: option.id })}
-                          className={`rounded-full px-3.5 py-1 text-[12px] font-semibold transition-colors ${
-                            active
-                              ? 'bg-[#111111] text-white dark:bg-[#F5F5F7] dark:text-[#111111]'
-                              : 'text-[#6E6E73] hover:text-[#111111] dark:text-[#98989F] dark:hover:text-white'
-                          }`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
-                    Automatic turns Efficiency Mode on while on battery and off again when plugged
-                    in.
-                  </p>
                 </div>
 
                 {/* Surface Texture Overlay */}
@@ -1860,396 +1978,412 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                 </div>
 
-                {/* Live & Custom Background & Auto Color Sync */}
+                {/* Custom Background Media & Auto Color Sync */}
+                {(() => {
+                  const bgMediaKind = resolveCustomBackgroundMediaKind(preferences.customBackground);
+                  const bgPreviewUrl =
+                    bgMediaKind === 'video'
+                      ? (useUiStore.getState().customBackgroundBakedUrl || customBackgroundDataUrl)
+                      : (customBackgroundDataUrl || useUiStore.getState().customBackgroundBakedUrl);
+                  return (
                 <div className={`${cardCls} flex flex-col gap-4`}>
-                  {(() => {
-                    const bg = preferences.customBackground;
-                    const isVideoBg =
-                      bg?.mediaType === 'video' ||
-                      Boolean(bg?.mimeType?.startsWith('video/')) ||
-                      Boolean(bg?.imageFileName && /\.(mp4|m4v|webm)$/i.test(bg.imageFileName));
-                    const isAnimatedImgBg =
-                      !isVideoBg &&
-                      (bg?.mimeType === 'image/gif' ||
-                        bg?.mimeType === 'image/webp' ||
-                        Boolean(bg?.imageFileName && /\.(gif|webp)$/i.test(bg.imageFileName)));
-                    const isLiveCapable = isVideoBg || isAnimatedImgBg;
-                    const liveOn = bg?.liveEnabled ?? true;
-                    const speedPct = Math.round((bg?.playbackSpeed ?? 1.0) * 100);
-                    const badgeLabel = isVideoBg
-                      ? liveOn
-                        ? 'LIVE BG · VIDEO'
-                        : 'PAUSED · VIDEO'
-                      : isAnimatedImgBg
-                        ? liveOn
-                          ? 'LIVE BG · ANIMATED'
-                          : 'FROZEN · ANIMATED'
-                        : 'STATIC IMAGE';
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Custom Background & Auto Color Sync
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Upload PNG, JPEG, WebP (≤ 15 MB), Animated GIF (≤ 25 MB), or MP4 (≤ 80 MB, H.264 recommended). Spotibai extracts a matching WCAG AA palette automatically.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={bgUploading}
+                        onClick={() => void handleUploadCustomBackground()}
+                        className="rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-black/85 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111] dark:hover:bg-white"
+                      >
+                        {bgUploading ? 'Importing…' : preferences.customBackground?.imageFileName ? 'Change Media' : 'Upload Media'}
+                      </button>
+                      {preferences.customBackground?.imageFileName && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveCustomBackground()}
+                          className="rounded-xl bg-rose-500/12 px-3 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-                    return (
-                      <>
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
-                                Live &amp; Custom Background
-                              </p>
-                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-emerald-600 dark:text-emerald-400">
-                                LIVE BG
+                  {bgLibrary.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
+                        Saved Live Backgrounds
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {bgLibrary.map((item) => {
+                          const isSelected =
+                            preferences.customBackground?.enabled &&
+                            preferences.customBackground?.imageFileName === item.fileName;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setCustomBackgroundDataUrl(item.dataUrl);
+                                useUiStore.getState().setCustomBackgroundBakedUrl(null);
+                                void updatePreferences({
+                                  customBackground: {
+                                    ...preferences.customBackground,
+                                    enabled: true,
+                                    imageFileName: item.fileName,
+                                    mediaKind: item.mediaKind,
+                                    posterFileName: null,
+                                  },
+                                });
+                                pushToast('success', `Applied "${item.label}" Live BG`);
+                              }}
+                              className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[12px] font-semibold transition ${
+                                isSelected
+                                  ? 'border-[#111111] bg-[#111111] text-white dark:border-[#F5F5F7] dark:bg-[#F5F5F7] dark:text-[#111111]'
+                                  : 'border-black/[0.08] bg-black/[0.03] text-[#111111] hover:bg-black/[0.06] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]'
+                              }`}
+                            >
+                              <span>{item.label}</span>
+                              {item.subtitle && (
+                                <span className="text-[10.5px] opacity-65">{item.subtitle}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {preferences.customBackground?.imageFileName && (
+                    <>
+                      {bgPreviewUrl && (
+                        <div className="relative h-28 w-full overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/[0.1]">
+                          {bgMediaKind === 'video' && customBackgroundDataUrl && !useUiStore.getState().customBackgroundBakedUrl ? (
+                            <video
+                              src={customBackgroundDataUrl}
+                              muted
+                              loop
+                              playsInline
+                              autoPlay
+                              preload="metadata"
+                              className="absolute inset-0 h-full w-full object-cover"
+                              style={{
+                                objectPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
+                                transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
+                                filter:
+                                  preferences.customBackground.blurPx > 0
+                                    ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
+                                    : undefined,
+                              }}
+                            />
+                          ) : (
+                            <div
+                              className="absolute inset-0 bg-cover bg-no-repeat"
+                              style={{
+                                backgroundImage: `url("${bgPreviewUrl}")`,
+                                backgroundPosition: `${preferences.customBackground.positionX}% ${preferences.customBackground.positionY}%`,
+                                transform: `scale(${(preferences.customBackground.zoom / 100).toFixed(2)})`,
+                                filter:
+                                  preferences.customBackground.blurPx > 0
+                                    ? `blur(${Math.min(12, preferences.customBackground.blurPx)}px)`
+                                    : undefined,
+                              }}
+                            />
+                          )}
+                          <div
+                            className="absolute inset-0 bg-black"
+                            style={{ opacity: preferences.customBackground.dimPercent / 100 }}
+                          />
+                          {(bgMediaKind === 'video' || bgMediaKind === 'gif') && (
+                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-black/72 px-2.5 py-0.5 text-[10px] font-bold tracking-[0.06em] text-white">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                              <span>{bgMediaKind === 'video' ? 'LIVE · MP4' : 'LIVE · GIF'}</span>
+                            </div>
+                          )}
+                          {preferences.customBackground.extractedPalette && (
+                            <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/72 px-2.5 py-1 text-[10.5px] font-semibold text-white">
+                              <span
+                                className="h-2.5 w-2.5 rounded-full border border-white/40"
+                                style={{
+                                  backgroundColor:
+                                    preferences.customBackground.accentOverride ||
+                                    preferences.customBackground.extractedPalette.accent,
+                                }}
+                              />
+                              <span>
+                                WCAG AA {preferences.customBackground.extractedPalette.contrastRatio.toFixed(1)}:1
                               </span>
                             </div>
-                            <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                              Upload a live video (MP4, WebM up to 100 MB) or animated/static image (GIF, WebP, PNG, JPEG up to 25 MB). Streamed natively by Rust with WCAG AA auto color sync.
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={bgUploading}
-                              onClick={() => void handleUploadCustomBackground()}
-                              className="rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-black/85 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111] dark:hover:bg-white"
-                            >
-                              {bgUploading
-                                ? 'Importing…'
-                                : customBackgroundDataUrl
-                                  ? 'Change Live BG'
-                                  : 'Upload Live BG'}
-                            </button>
-                            {bg?.imageFileName && (
+                          )}
+                        </div>
+                      )}
+
+                      <ToggleSwitch
+                        checked={preferences.customBackground.enabled}
+                        onChange={(v) => patchCustomBg({ enabled: v })}
+                        label="Show Custom Background"
+                        description="Display your uploaded background behind panels."
+                      />
+
+                      {(bgMediaKind === 'gif' || bgMediaKind === 'video') && (
+                        <ToggleSwitch
+                          checked={preferences.customBackground.pauseWhenUnfocused ?? true}
+                          onChange={(v) => patchCustomBg({ pauseWhenUnfocused: v })}
+                          label="Pause live background when unfocused / gaming"
+                          description="Freezes GIF/MP4 to its static poster on blur or Efficiency Mode for 0.00% background GPU."
+                        />
+                      )}
+
+                      {bgMediaKind === 'video' && (
+                        <SliderControl
+                          label="Video Speed"
+                          valueLabel={`${(preferences.customBackground.playbackRate ?? 1.0).toFixed(2)}×`}
+                          value={preferences.customBackground.playbackRate ?? 1.0}
+                          min={0.25}
+                          max={2.0}
+                          step={0.05}
+                          disabled={!preferences.customBackground.enabled}
+                          onChange={(v) => patchCustomBg({ playbackRate: v })}
+                        />
+                      )}
+
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                        <SliderControl
+                          label="Horizontal Position"
+                          valueLabel={`${preferences.customBackground.positionX}%`}
+                          value={preferences.customBackground.positionX}
+                          min={0}
+                          max={100}
+                          disabled={!preferences.customBackground.enabled}
+                          onChange={(v) => patchCustomBg({ positionX: v })}
+                        />
+                        <SliderControl
+                          label="Vertical Position"
+                          valueLabel={`${preferences.customBackground.positionY}%`}
+                          value={preferences.customBackground.positionY}
+                          min={0}
+                          max={100}
+                          disabled={!preferences.customBackground.enabled}
+                          onChange={(v) => patchCustomBg({ positionY: v })}
+                        />
+                        <SliderControl
+                          label="Zoom"
+                          valueLabel={`${preferences.customBackground.zoom}%`}
+                          value={preferences.customBackground.zoom}
+                          min={100}
+                          max={200}
+                          disabled={!preferences.customBackground.enabled}
+                          onChange={(v) => patchCustomBg({ zoom: v })}
+                        />
+                        <SliderControl
+                          label="Background Blur"
+                          valueLabel={`${preferences.customBackground.blurPx}px`}
+                          value={preferences.customBackground.blurPx}
+                          min={0}
+                          max={32}
+                          disabled={!preferences.customBackground.enabled || preferences.performanceMode}
+                          onChange={(v) => {
+                            useUiStore.getState().setCustomBackgroundPreviewing(true);
+                            if (!useUiStore.getState().customBackgroundDataUrl && preferences.customBackground.imageFileName) {
+                              void window.reZero?.backgrounds
+                                ?.readDataUrl(preferences.customBackground.imageFileName)
+                                .then((raw) => useUiStore.getState().setCustomBackgroundDataUrl(raw))
+                                .catch(() => undefined);
+                            }
+                            patchCustomBg({ blurPx: v });
+                          }}
+                          onCommit={(v) => {
+                            const nextBg = { ...preferences.customBackground, blurPx: v };
+                            useUiStore.getState().setCustomBackgroundPreviewing(false);
+                            void hydrateCustomBackground(nextBg, preferences.theme);
+                          }}
+                        />
+                      </div>
+
+                      <SliderControl
+                        label="Readability Dim Scrim"
+                        valueLabel={`${preferences.customBackground.dimPercent}%`}
+                        value={preferences.customBackground.dimPercent}
+                        min={0}
+                        max={85}
+                        disabled={!preferences.customBackground.enabled}
+                        onChange={(v) => {
+                          useUiStore.getState().setCustomBackgroundPreviewing(true);
+                          if (!useUiStore.getState().customBackgroundDataUrl && preferences.customBackground.imageFileName) {
+                            void window.reZero?.backgrounds
+                              ?.readDataUrl(preferences.customBackground.imageFileName)
+                              .then((raw) => useUiStore.getState().setCustomBackgroundDataUrl(raw))
+                              .catch(() => undefined);
+                          }
+                          patchCustomBg({ dimPercent: v });
+                        }}
+                        onCommit={(v) => {
+                          const nextBg = { ...preferences.customBackground, dimPercent: v };
+                          useUiStore.getState().setCustomBackgroundPreviewing(false);
+                          void hydrateCustomBackground(nextBg, preferences.theme);
+                        }}
+                      />
+
+                      <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+
+                      <ToggleSwitch
+                        checked={preferences.customBackground.autoColorSync}
+                        onChange={(v) => patchCustomBg({ autoColorSync: v })}
+                        label="Auto Color Sync"
+                        description="Automatically sync accent and contrast-safe text colors from the uploaded image."
+                      />
+
+                      {preferences.customBackground.autoColorSync &&
+                        preferences.customBackground.extractedPalette && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.025] px-3.5 py-2.5 dark:bg-white/[0.03]">
+                            <div className="flex flex-wrap items-center gap-4">
+                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                <span>Accent</span>
+                                <input
+                                  type="color"
+                                  value={
+                                    preferences.customBackground.accentOverride ||
+                                    preferences.customBackground.extractedPalette.accent
+                                  }
+                                  onChange={(e) => patchCustomBg({ accentOverride: e.target.value })}
+                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                />
+                              </label>
+                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                <span>Surface</span>
+                                <input
+                                  type="color"
+                                  value={
+                                    preferences.customBackground.surfaceOverride ||
+                                    preferences.customBackground.extractedPalette.surfaceTint
+                                  }
+                                  onChange={(e) => patchCustomBg({ surfaceOverride: e.target.value })}
+                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                />
+                              </label>
+                              <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
+                                <span>Text</span>
+                                <input
+                                  type="color"
+                                  value={
+                                    preferences.customBackground.textOverride ||
+                                    preferences.customBackground.extractedPalette.textPrimary
+                                  }
+                                  onChange={(e) => patchCustomBg({ textOverride: e.target.value })}
+                                  className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
+                                />
+                              </label>
+                            </div>
+                            {(preferences.customBackground.accentOverride ||
+                              preferences.customBackground.surfaceOverride ||
+                              preferences.customBackground.textOverride) && (
                               <button
                                 type="button"
-                                onClick={() => void handleRemoveCustomBackground()}
-                                className="rounded-xl bg-rose-500/12 px-3 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                                onClick={() =>
+                                  patchCustomBg({
+                                    accentOverride: null,
+                                    surfaceOverride: null,
+                                    textOverride: null,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
                               >
-                                Remove
+                                <RotateCcw size={11} />
+                                Reset Auto
                               </button>
                             )}
                           </div>
-                        </div>
-
-                        {bgLibrary.length > 0 && (
-                          <div className="flex flex-col gap-2">
-                            <p className="text-[11.5px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
-                              Saved Live BGs (Tap to Switch)
-                            </p>
-                            <div className="grid grid-cols-2 gap-2.5">
-                              {bgLibrary.map((item) => {
-                                const isActive =
-                                  bg?.enabled && bg?.imageFileName === item.fileName;
-                                return (
-                                  <button
-                                    key={item.id}
-                                    type="button"
-                                    disabled={bgUploading}
-                                    onClick={() => void handleSelectLibraryBackground(item)}
-                                    className={`group relative overflow-hidden rounded-xl border text-left transition ${
-                                      isActive
-                                        ? 'border-[#111111] ring-2 ring-[#111111]/20 dark:border-[#F5F5F7] dark:ring-white/25'
-                                        : 'border-black/[0.08] hover:border-black/25 dark:border-white/[0.1] dark:hover:border-white/25'
-                                    }`}
-                                  >
-                                    <div className="relative h-28 w-full overflow-hidden bg-black/20">
-                                      {item.mediaType === 'video' ? (
-                                        <video
-                                          src={item.dataUrl}
-                                          autoPlay
-                                          loop
-                                          muted
-                                          playsInline
-                                          crossOrigin="anonymous"
-                                          className="h-full w-full object-cover"
-                                        />
-                                      ) : (
-                                        <img
-                                          src={item.dataUrl}
-                                          alt={item.label}
-                                          crossOrigin="anonymous"
-                                          className="h-full w-full object-cover"
-                                        />
-                                      )}
-                                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                                      <div className="absolute right-2 bottom-2 left-2 flex items-end justify-between gap-1">
-                                        <div className="min-w-0">
-                                          <p className="truncate text-[12px] font-bold text-white">
-                                            {item.label}
-                                          </p>
-                                          {item.subtitle && (
-                                            <p className="truncate text-[10px] text-white/75">
-                                              {item.subtitle}
-                                            </p>
-                                          )}
-                                        </div>
-                                        {isActive && (
-                                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
-                                            <Check size={11} strokeWidth={2.8} />
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
                         )}
+                    </>
+                  )}
+                </div>
+                  );
+                })()}
+              </>
+            )}
 
-                        {bg?.imageFileName && (
-                          <>
-                            {!isGlassTheme(preferences.theme) && bg.enabled && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-200">
-                                <span>
-                                  Switch to a Frosted Glass theme so your Live BG shines cleanly through panels.
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void updatePreferences({
-                                      theme: isDarkTheme(preferences.theme)
-                                        ? 'glass-dark'
-                                        : 'glass-light',
-                                    })
-                                  }
-                                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
-                                >
-                                  Use Frosted Glass
-                                </button>
-                              </div>
-                            )}
+            {/* ==================== PERFORMANCE ==================== */}
+            {activeSection === 'performance' && (
+              <>
+                <div className={`${cardCls} flex flex-col gap-4`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Efficiency Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Control GPU compositing, Acrylic transparency, and ambient animations. Audio playback stays 100% full-quality in every mode.
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                        efficiencyState?.active
+                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-black/[0.05] text-[#55555B] dark:bg-white/[0.08] dark:text-[#A1A1AA]'
+                      }`}
+                    >
+                      {efficiencyReasonLabel}
+                    </span>
+                  </div>
 
-                            {customBackgroundDataUrl && (
-                              <div className="relative h-32 w-full overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/[0.1]">
-                                {isVideoBg ? (
-                                  <video
-                                    key={customBackgroundDataUrl}
-                                    src={customBackgroundDataUrl}
-                                    autoPlay={liveOn}
-                                    loop
-                                    muted
-                                    playsInline
-                                    crossOrigin="anonymous"
-                                    ref={(el) => {
-                                      if (!el) return;
-                                      try {
-                                        el.playbackRate = bg.playbackSpeed ?? 1.0;
-                                      } catch {
-                                        // ignore
-                                      }
-                                      if (liveOn) void el.play().catch(() => undefined);
-                                      else el.pause();
-                                    }}
-                                    className="absolute inset-0 h-full w-full object-cover"
-                                    style={{
-                                      objectPosition: `${bg.positionX}% ${bg.positionY}%`,
-                                      transform: `scale(${(bg.zoom / 100).toFixed(2)})`,
-                                      filter:
-                                        bg.blurPx > 0
-                                          ? `blur(${Math.min(12, bg.blurPx)}px)`
-                                          : undefined,
-                                    }}
-                                  />
-                                ) : (
-                                  <img
-                                    src={customBackgroundDataUrl}
-                                    alt="Live background preview"
-                                    crossOrigin="anonymous"
-                                    className="absolute inset-0 h-full w-full object-cover"
-                                    style={{
-                                      objectPosition: `${bg.positionX}% ${bg.positionY}%`,
-                                      transform: `scale(${(bg.zoom / 100).toFixed(2)})`,
-                                      filter:
-                                        bg.blurPx > 0
-                                          ? `blur(${Math.min(12, bg.blurPx)}px)`
-                                          : undefined,
-                                    }}
-                                  />
-                                )}
-                                <div
-                                  className="absolute inset-0 bg-black"
-                                  style={{ opacity: bg.dimPercent / 100 }}
-                                />
-                                <div className="rz-glass-blur absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-bold tracking-wide text-white backdrop-blur-md">
-                                  <span
-                                    className={`h-1.5 w-1.5 rounded-full ${
-                                      isLiveCapable && liveOn
-                                        ? 'bg-emerald-400 animate-pulse'
-                                        : 'bg-zinc-400'
-                                    }`}
-                                  />
-                                  <span>{badgeLabel}</span>
-                                </div>
-                                {bg.extractedPalette && (
-                                  <div className="rz-glass-blur absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md">
-                                    <span
-                                      className="h-2.5 w-2.5 rounded-full border border-white/40"
-                                      style={{
-                                        backgroundColor:
-                                          bg.accentOverride || bg.extractedPalette.accent,
-                                      }}
-                                    />
-                                    <span>
-                                      WCAG AA {bg.extractedPalette.contrastRatio.toFixed(1)}:1
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            <ToggleSwitch
-                              checked={bg.enabled}
-                              onChange={(v) => patchCustomBg({ enabled: v })}
-                              label="Show Custom Background"
-                              description="Display your live video or image background behind panels."
+                  <div
+                    role="radiogroup"
+                    aria-label="Efficiency Mode"
+                    className="inline-flex w-fit items-center gap-1 rounded-2xl bg-black/[0.05] p-1 dark:bg-white/[0.07]"
+                  >
+                    {(
+                      [
+                        { id: 'off', label: 'Off' },
+                        { id: 'auto', label: 'Automatic' },
+                        { id: 'on', label: 'On' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = efficiencyModeValue === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => void handleSetEfficiencyMode(opt.id)}
+                          className={`relative rounded-xl px-4 py-1.5 text-[12.5px] font-semibold transition ${
+                            active
+                              ? 'text-white dark:text-[#111111]'
+                              : 'text-[#55555B] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:text-[#F5F5F7]'
+                          }`}
+                        >
+                          {active && (
+                            <LiquidMorphPill
+                              layoutId="efficiency-mode-pill"
+                              intensity="subtle"
+                              className="rounded-xl bg-[#111111] dark:bg-[#F5F5F7]"
                             />
+                          )}
+                          <span className="relative z-10">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                            {isLiveCapable && (
-                              <ToggleSwitch
-                                checked={liveOn}
-                                onChange={(v) => patchCustomBg({ liveEnabled: v })}
-                                label="Live Motion (LIVE BG)"
-                                description="Animate your video/GIF background in real time, or pause on a static frame."
-                              />
-                            )}
-
-                            {isVideoBg && (
-                              <>
-                                <SliderControl
-                                  label="Live Playback Speed"
-                                  valueLabel={`${(bg.playbackSpeed ?? 1.0).toFixed(2)}×`}
-                                  value={speedPct}
-                                  min={25}
-                                  max={200}
-                                  disabled={!bg.enabled || !liveOn}
-                                  onChange={(v) =>
-                                    patchCustomBg({ playbackSpeed: Math.round(v) / 100 })
-                                  }
-                                />
-                                <ToggleSwitch
-                                  checked={bg.pauseWhenBackgrounded ?? true}
-                                  onChange={(v) => patchCustomBg({ pauseWhenBackgrounded: v })}
-                                  label="Auto-Pause When Backgrounded"
-                                  description="Pause video decoding when switching apps or locking screen to save Android battery."
-                                />
-                              </>
-                            )}
-
-                            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                              <SliderControl
-                                label="Horizontal Position"
-                                valueLabel={`${bg.positionX}%`}
-                                value={bg.positionX}
-                                min={0}
-                                max={100}
-                                disabled={!bg.enabled}
-                                onChange={(v) => patchCustomBg({ positionX: v })}
-                              />
-                              <SliderControl
-                                label="Vertical Position"
-                                valueLabel={`${bg.positionY}%`}
-                                value={bg.positionY}
-                                min={0}
-                                max={100}
-                                disabled={!bg.enabled}
-                                onChange={(v) => patchCustomBg({ positionY: v })}
-                              />
-                              <SliderControl
-                                label="Zoom"
-                                valueLabel={`${bg.zoom}%`}
-                                value={bg.zoom}
-                                min={100}
-                                max={200}
-                                disabled={!bg.enabled}
-                                onChange={(v) => patchCustomBg({ zoom: v })}
-                              />
-                              <SliderControl
-                                label="Background Blur"
-                                valueLabel={`${bg.blurPx}px`}
-                                value={bg.blurPx}
-                                min={0}
-                                max={32}
-                                disabled={!bg.enabled || preferences.performanceMode}
-                                onChange={(v) => patchCustomBg({ blurPx: v })}
-                              />
-                            </div>
-
-                            <SliderControl
-                              label="Readability Dim Scrim"
-                              valueLabel={`${bg.dimPercent}%`}
-                              value={bg.dimPercent}
-                              min={0}
-                              max={85}
-                              disabled={!bg.enabled}
-                              onChange={(v) => patchCustomBg({ dimPercent: v })}
-                            />
-
-                            <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
-
-                            <ToggleSwitch
-                              checked={bg.autoColorSync}
-                              onChange={(v) => patchCustomBg({ autoColorSync: v })}
-                              label="Auto Color Sync"
-                              description="Automatically sync accent and contrast-safe text colors from the uploaded media."
-                            />
-
-                            {bg.autoColorSync && bg.extractedPalette && (
-                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.025] px-3.5 py-2.5 dark:bg-white/[0.03]">
-                                <div className="flex flex-wrap items-center gap-4">
-                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                    <span>Accent</span>
-                                    <input
-                                      type="color"
-                                      value={bg.accentOverride || bg.extractedPalette.accent}
-                                      onChange={(e) =>
-                                        patchCustomBg({ accentOverride: e.target.value })
-                                      }
-                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                    />
-                                  </label>
-                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                    <span>Surface</span>
-                                    <input
-                                      type="color"
-                                      value={bg.surfaceOverride || bg.extractedPalette.surfaceTint}
-                                      onChange={(e) =>
-                                        patchCustomBg({ surfaceOverride: e.target.value })
-                                      }
-                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                    />
-                                  </label>
-                                  <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] dark:text-[#F5F5F7]">
-                                    <span>Text</span>
-                                    <input
-                                      type="color"
-                                      value={bg.textOverride || bg.extractedPalette.textPrimary}
-                                      onChange={(e) =>
-                                        patchCustomBg({ textOverride: e.target.value })
-                                      }
-                                      className="h-6 w-8 cursor-pointer rounded border border-black/15 bg-transparent dark:border-white/20"
-                                    />
-                                  </label>
-                                </div>
-                                {(bg.accentOverride || bg.surfaceOverride || bg.textOverride) && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      patchCustomBg({
-                                        accentOverride: null,
-                                        surfaceOverride: null,
-                                        textOverride: null,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
-                                  >
-                                    <RotateCcw size={11} />
-                                    Reset Auto
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </>
-                    );
-                  })()}
+                  <div className="rounded-xl bg-black/[0.03] px-3.5 py-3 text-[12px] leading-relaxed text-[#55555B] dark:bg-white/[0.04] dark:text-[#B4B4BC]">
+                    <p className="font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                      What Efficiency Mode optimizes
+                    </p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                      <li>Suspends native Windows Acrylic transparency and backdrop blur for direct scanout (zero game FPS impact).</li>
+                      <li>Stops the live water-wave canvas, ambient drifting orbs, and idle CSS animations (0 GPU frames when unfocused).</li>
+                      <li>Degrades panel transitions to lightweight opacity fades while keeping EQ and 48 kHz audio completely untouched.</li>
+                      <li>Automatic activates on battery, Windows Power Saver, fullscreen D3D games, minimized, or unfocused windows.</li>
+                    </ul>
+                  </div>
                 </div>
               </>
             )}
@@ -2258,18 +2392,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
             {activeSection === 'desktop' && (
               <>
                 <div className={`${cardCls} flex flex-col gap-4`}>
-                  <ToggleSwitch
-                    checked={preferences.autoGamingMode ?? true}
-                    onChange={(v) => void updatePreferences({ autoGamingMode: v })}
-                    label="Auto Low-Power Gaming Mode"
-                    description="Pause UI animations, ambient blur, and background timers when SpotiMobai is unfocused or minimized — audio stays glitch-free."
-                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[13px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Auto Low-Power Gaming Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Unified under Efficiency Mode ({efficiencyModeValue.toUpperCase()} — {efficiencyReasonLabel}).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('performance')}
+                      className="shrink-0 rounded-xl bg-black/[0.06] px-3 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Open Performance
+                    </button>
+                  </div>
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
                     checked={preferences.minimizeToTray}
                     onChange={(v) => void updatePreferences({ minimizeToTray: v })}
                     label="Minimize to tray on close"
-                    description="Keep SpotiMobai running in the Windows system tray when closing the window."
+                    description="Keep Spotibai running in the Windows system tray when closing the window."
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
@@ -2285,6 +2430,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     label="Keep Local Bridge Running on Quit"
                     description="Leave the local Kaijin audio bridge running in the background after quitting."
                   />
+                </div>
+
+                {/* Profiles & Startup */}
+                <div className={`${cardCls} flex flex-col gap-4`}>
+                  <ToggleSwitch
+                    checked={Boolean(preferences.alwaysShowProfilePicker)}
+                    onChange={(v) => void updatePreferences({ alwaysShowProfilePicker: v })}
+                    label="Always show profile picker on startup"
+                    description="Always show 'Who's listening?' when Spotibai launches, even with a single profile. Shown automatically whenever 2 or more profiles exist."
+                  />
+                  <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Listener Profiles
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Create, rename, customize avatars, or switch between isolated listener profiles.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => useProfileStore.getState().openPicker(true)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Manage Profiles
+                    </button>
+                  </div>
                 </div>
 
                 {/* Local Music Folder */}
@@ -2325,6 +2498,243 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                 </div>
               </>
             )}
+
+            {/* ==================== ACCOUNT & CLOUD SYNC ==================== */}
+            {activeSection === 'account' && (() => {
+              const pill = (() => {
+                switch (cloudStatus.syncState) {
+                  case 'synced':
+                    return {
+                      text: 'Synced',
+                      cls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+                      dot: 'bg-emerald-500',
+                    };
+                  case 'syncing':
+                    return {
+                      text: 'Syncing…',
+                      cls: 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
+                      dot: 'bg-sky-500 animate-pulse',
+                    };
+                  case 'offline':
+                    return {
+                      text:
+                        cloudStatus.pendingChanges > 0
+                          ? `Offline · ${cloudStatus.pendingChanges} pending`
+                          : 'Offline',
+                      cls: 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/14 dark:text-amber-300',
+                      dot: 'bg-amber-500',
+                    };
+                  case 'error':
+                    return {
+                      text: 'Sync Error',
+                      cls: 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
+                      dot: 'bg-rose-500',
+                    };
+                  case 'unconfigured':
+                    return {
+                      text: 'Not Configured',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                  default:
+                    return {
+                      text: 'Offline / Local',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                }
+              })();
+
+              return (
+                <>
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Cloud size={15} className="text-sky-500" />
+                        <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Account &amp; Cloud Sync
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${pill.cls}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${pill.dot}`} />
+                        {pill.text}
+                      </span>
+                    </div>
+
+                    {!cloudStatus.signedIn ? (
+                      <div className="flex flex-col gap-3">
+                        <p className="text-[12.5px] leading-relaxed text-[#6E6E73] dark:text-[#98989F]">
+                          Sign in to securely back up and sync your playlists, favorites, listening stats, EQ presets, and preferences across devices via native Rust Firebase REST (zero WebView2 SDK overhead). Local offline profiles remain 100% available.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openAuthModal('signin')}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#111111] px-4 py-2 text-[12.5px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                          >
+                            <Cloud size={14} />
+                            Sign In / Create Account
+                          </button>
+                          <span className="text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
+                            Refresh tokens encrypted via Windows DPAPI.
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/[0.03] p-3.5 dark:bg-white/[0.04]">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-[14px] font-bold text-[#111111] dark:text-[#F5F5F7]">
+                                {cloudStatus.displayName || 'Spotibai User'}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                                  cloudStatus.emailVerified
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                <Mail size={10} />
+                                {cloudStatus.emailVerified ? 'Verified' : 'Unverified'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                              {cloudStatus.email} · {cloudStatus.lastSyncedAt ? `Last synced ${new Date(cloudStatus.lastSyncedAt).toLocaleString()}` : 'Not synced yet'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {!cloudStatus.emailVerified && (
+                              <button
+                                type="button"
+                                onClick={() => void resendCloudVerification()}
+                                className="rounded-xl border border-black/12 bg-black/[0.04] px-3 py-1.5 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.08] dark:border-white/14 dark:bg-white/[0.07] dark:text-[#F5F5F7]"
+                              >
+                                Resend Verification
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={cloudBusy || cloudStatus.syncState === 'syncing'}
+                              onClick={() => void syncCloudNow()}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                            >
+                              <RefreshCw size={13} className={cloudStatus.syncState === 'syncing' ? 'animate-spin' : ''} />
+                              Sync Now
+                            </button>
+                          </div>
+                        </div>
+
+                        {cloudStatus.lastError && cloudStatus.syncState === 'error' && (
+                          <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                            <AlertTriangle size={14} className="shrink-0" />
+                            <span>{cloudStatus.lastError}</span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-3">
+                          <p className="text-[12px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                            Selective Sync
+                          </p>
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.playlists}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, playlists: v })
+                            }
+                            label="Playlists"
+                            description="Sync custom playlists and cloud track order (local files remain on this PC)."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.favorites}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, favorites: v })
+                            }
+                            label="Favorites"
+                            description="Sync liked tracks across devices."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.history}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, history: v })
+                            }
+                            label="Listening History & Stats"
+                            description="Monthly bucketed sync deduped by play session ID."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.preferences}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, preferences: v })
+                            }
+                            label="Preferences & Custom EQ"
+                            description="Theme, playback behavior, and custom EQ presets (never syncs local paths or secrets)."
+                          />
+                          <ToggleSwitch
+                            checked={cloudStatus.syncOptions.session}
+                            onChange={(v) =>
+                              void setCloudSyncOptions({ ...cloudStatus.syncOptions, session: v })
+                            }
+                            label="Cross-Device Session Resume"
+                            description="Sync your active queue and position snapshot."
+                          />
+                        </div>
+
+                        <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={() => void logoutCloud()}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-black/12 bg-black/[0.04] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.08] disabled:opacity-50 dark:border-white/14 dark:bg-white/[0.07] dark:text-[#F5F5F7]"
+                          >
+                            <LogOut size={13} />
+                            Sign Out
+                          </button>
+
+                          {!confirmDeleteCloud ? (
+                            <button
+                              type="button"
+                              disabled={cloudBusy}
+                              onClick={() => setConfirmDeleteCloud(true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/12 px-3.5 py-1.5 text-[12px] font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                            >
+                              <Trash2 size={13} />
+                              Delete Cloud Account
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11.5px] font-medium text-rose-600 dark:text-rose-400">
+                                Delete cloud data forever?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCloud(false)}
+                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#111111] dark:bg-white/[0.1] dark:text-[#F5F5F7]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cloudBusy}
+                                onClick={() => {
+                                  setConfirmDeleteCloud(false);
+                                  void deleteCloudAccount();
+                                }}
+                                className="rounded-lg bg-rose-500 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-rose-600"
+                              >
+                                Confirm Delete
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
 
             {/* ==================== SOURCES ==================== */}
             {activeSection === 'sources' && (() => {
@@ -2625,6 +3035,365 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               );
             })()}
 
+            {/* ==================== DISCORD RICH PRESENCE ==================== */}
+            {activeSection === 'discord' && (() => {
+              const effState = discordStatus?.state ?? (
+                !preferences.discordRpcEnabled
+                  ? 'disabled'
+                  : 'discord-not-running'
+              );
+              const discordPill = (() => {
+                switch (effState) {
+                  case 'connected':
+                    return {
+                      text: 'Connected to Discord',
+                      cls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+                      dot: 'bg-emerald-500',
+                    };
+                  case 'discord-not-running':
+                    return {
+                      text: 'Discord Not Detected',
+                      cls: 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/14 dark:text-amber-300',
+                      dot: 'bg-amber-500',
+                    };
+                  case 'missing-client-id':
+                    return {
+                      text: 'Client ID Needed',
+                      cls: 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
+                      dot: 'bg-sky-500',
+                    };
+                  case 'error':
+                    return {
+                      text: 'Connection Error',
+                      cls: 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
+                      dot: 'bg-rose-500',
+                    };
+                  default:
+                    return {
+                      text: 'Disabled',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                }
+              })();
+
+              const liveTrack = player.currentTrack;
+              const isSample = !liveTrack;
+              const previewTitle = liveTrack
+                ? sanitizeTrackTitle(liveTrack.title, liveTrack.author) || 'Unknown Track'
+                : 'Midnight City';
+              const rawArtist = liveTrack ? sanitizeArtistName(liveTrack.author) : 'M83';
+              const previewAlbum = liveTrack?.album?.trim() || (isSample ? 'Hurry Up, We’re Dreaming' : null);
+              const previewState = (() => {
+                if (!rawArtist || rawArtist === 'Unknown Artist') return 'Playing on Spotibai';
+                if (previewAlbum && previewAlbum.toLowerCase() !== previewTitle.toLowerCase()) {
+                  const combined = `${rawArtist} · ${previewAlbum}`;
+                  if (combined.length <= 64) return combined;
+                }
+                return rawArtist;
+              })();
+              const previewIsLocal = Boolean(
+                liveTrack && (liveTrack.source === 'local' || liveTrack.identifier.startsWith('local:')),
+              );
+              const previewArtUrl =
+                !previewIsLocal && liveTrack?.artworkUrl
+                  ? resolveArtworkUrl(liveTrack.artworkUrl, apiClient.getBaseUrl(), apiClient.getToken())
+                  : null;
+              const previewPaused = Boolean(liveTrack && (player.paused || player.status === 'paused' || !player.playing));
+              const previewHidden = previewPaused && preferences.discordRpcHideWhenPaused;
+              const previewDurMs = liveTrack
+                ? (player.durationMs > 0 ? player.durationMs : liveTrack.durationMs)
+                : 243_000;
+              const previewPosMs = liveTrack ? Math.min(displayPositionMs, previewDurMs || displayPositionMs) : 78_000;
+              const previewProgress = previewDurMs > 0 ? Math.max(0, Math.min(100, (previewPosMs / previewDurMs) * 100)) : 0;
+              const showPreviewBar =
+                !previewPaused && preferences.discordRpcShowTimestamps && previewDurMs > 0 && !liveTrack?.isStream;
+              const headerText =
+                preferences.discordRpcActivityType === 'listening'
+                  ? 'LISTENING TO SPOTIBAI'
+                  : 'PLAYING SPOTIBAI';
+              const buttonLabel = liveTrack
+                ? liveTrack.source === 'soundcloud'
+                  ? 'Open on SoundCloud'
+                  : liveTrack.source === 'spotify'
+                    ? 'Open on Spotify'
+                    : liveTrack.source === 'local'
+                      ? null
+                      : 'Listen on YouTube'
+                : 'Listen on YouTube';
+
+              const handleSaveDiscordClientId = async (e: React.FormEvent) => {
+                e.preventDefault();
+                const cleaned = discordClientIdInput.trim();
+                if (cleaned && !/^\d{17,22}$/.test(cleaned)) {
+                  pushToast('warning', 'Discord Application ID must be 17–22 digits');
+                  return;
+                }
+                setSavingDiscordId(true);
+                try {
+                  await updatePreferences({ discordRpcClientId: cleaned || null });
+                  pushToast('success', cleaned ? 'Discord Client ID saved' : 'Discord Client ID cleared');
+                } finally {
+                  setSavingDiscordId(false);
+                }
+              };
+
+              return (
+                <>
+                  {/* Master Toggle + Status */}
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <DiscordMark size={15} className="text-[#5865F2]" />
+                        <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Discord Rich Presence
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${discordPill.cls}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${discordPill.dot}`} />
+                        {discordPill.text}
+                      </span>
+                    </div>
+
+                    {discordStatus?.lastError && effState === 'error' && (
+                      <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                        <AlertTriangle size={14} className="shrink-0" />
+                        <span>{discordStatus.lastError}</span>
+                      </div>
+                    )}
+
+                    <ToggleSwitch
+                      checked={preferences.discordRpcEnabled}
+                      onChange={(v) => void updatePreferences({ discordRpcEnabled: v })}
+                      label="Enable Discord Rich Presence"
+                      description="Broadcast your currently playing track natively via Rust IPC — stays live even when minimized to tray."
+                    />
+                  </div>
+
+                  {/* Live Discord Activity Preview Card */}
+                  <div className={`${cardCls} flex flex-col gap-3`}>
+                    <div className="flex items-center justify-between">
+                      <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Live Activity Preview
+                      </p>
+                      <span className="text-[11px] text-[#6E6E73] dark:text-[#98989F]">
+                        {isSample ? 'Sample preview' : previewPaused ? 'Paused' : 'Live'}
+                      </span>
+                    </div>
+
+                    {previewHidden ? (
+                      <div className="rounded-xl border border-dashed border-black/[0.12] px-4 py-6 text-center text-[12px] text-[#6E6E73] dark:border-white/[0.14] dark:text-[#98989F]">
+                        Activity is hidden on Discord while playback is paused.
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#1E1F22] p-3.5 text-[#F2F3F5] shadow-md ring-1 ring-white/[0.06]">
+                        <p className="mb-2.5 text-[10px] font-bold tracking-[0.06em] text-[#B5BAC1]">
+                          {headerText}
+                        </p>
+                        <div className="flex items-center gap-3.5">
+                          <div className="relative h-16 w-16 shrink-0">
+                            {previewArtUrl ? (
+                              <img
+                                src={previewArtUrl}
+                                alt={previewTitle}
+                                className="h-16 w-16 rounded-lg object-cover shadow-sm"
+                              />
+                            ) : (
+                              <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/80 via-violet-500/75 to-fuchsia-500/75 shadow-sm">
+                                <Radio size={24} className="text-white" />
+                              </div>
+                            )}
+                            {(previewPaused || previewArtUrl) && (
+                              <span
+                                title={previewPaused ? 'Paused on Spotibai' : 'Playing on Spotibai'}
+                                className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-[#1E1F22] ring-2 ring-[#1E1F22]"
+                              >
+                                <span
+                                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-white ${
+                                    previewPaused ? 'bg-[#80848E]' : 'bg-[#5865F2]'
+                                  }`}
+                                >
+                                  {previewPaused ? '❚❚' : '♪'}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[13.5px] font-semibold leading-snug text-white">
+                              {previewTitle}
+                            </p>
+                            <p className="truncate text-[12px] text-[#DBDEE1]">{previewState}</p>
+                            <p className="truncate text-[11px] text-[#949BA4]">
+                              {previewPaused
+                                ? 'Paused on Spotibai'
+                                : previewAlbum || 'Playing on Spotibai'}
+                            </p>
+
+                            {showPreviewBar && (
+                              <div className="mt-2 flex items-center gap-2 text-[10.5px] tabular-nums text-[#B5BAC1]">
+                                <span>{formatTime(previewPosMs)}</span>
+                                <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.14]">
+                                  <div
+                                    className="h-full rounded-full bg-white transition-[width] duration-300"
+                                    style={{ width: `${previewProgress}%` }}
+                                  />
+                                </div>
+                                <span>{formatTime(previewDurMs)}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {preferences.discordRpcShowSourceButton && buttonLabel && (
+                          <div className="mt-3">
+                            <div className="flex h-8 w-full items-center justify-center rounded-md bg-[#4E5058] text-[12px] font-medium text-white">
+                              {buttonLabel}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Display & Behavior */}
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-col gap-2">
+                      <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Activity Header
+                      </p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Discord activity header style"
+                        className="inline-flex w-fit rounded-xl bg-black/[0.045] p-1 dark:bg-white/[0.06]"
+                      >
+                        {(
+                          [
+                            { id: 'listening', label: 'Listening to Spotibai' },
+                            { id: 'playing', label: 'Playing Spotibai' },
+                          ] as Array<{ id: DiscordRpcActivityType; label: string }>
+                        ).map((opt) => {
+                          const active = preferences.discordRpcActivityType === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() =>
+                                void updatePreferences({ discordRpcActivityType: opt.id })
+                              }
+                              className={`relative rounded-lg px-3.5 py-1.5 text-[12px] font-semibold transition ${
+                                active
+                                  ? 'text-white dark:text-[#111111]'
+                                  : 'text-[#55555B] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:text-[#F5F5F7]'
+                              }`}
+                            >
+                              {active && (
+                                <LiquidMorphPill
+                                  layoutId="discord-activity-type"
+                                  intensity="subtle"
+                                  className="rounded-lg bg-[#111111] dark:bg-[#F5F5F7]"
+                                />
+                              )}
+                              <span className="relative z-10">{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="h-px bg-black/[0.06] dark:bg-white/[0.06]" />
+
+                    <ToggleSwitch
+                      checked={preferences.discordRpcShowTimestamps}
+                      onChange={(v) => void updatePreferences({ discordRpcShowTimestamps: v })}
+                      label="Show Live Progress & Timestamps"
+                      description="Displays a synced progress bar (Listening) or elapsed time adjusted for playback speed."
+                    />
+                    <ToggleSwitch
+                      checked={preferences.discordRpcHideWhenPaused}
+                      onChange={(v) => void updatePreferences({ discordRpcHideWhenPaused: v })}
+                      label="Hide Presence When Paused"
+                      description="Clears your Discord status immediately when playback is paused."
+                    />
+                    <ToggleSwitch
+                      checked={preferences.discordRpcShowSourceButton}
+                      onChange={(v) => void updatePreferences({ discordRpcShowSourceButton: v })}
+                      label="Show Source Link Button"
+                      description="Adds a clean link button (YouTube / SoundCloud / Spotify) for online tracks."
+                    />
+                  </div>
+
+                  {/* Discord Application Client ID */}
+                  <form onSubmit={handleSaveDiscordClientId} className={`${cardCls} flex flex-col gap-3`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Discord Application Client ID
+                        </p>
+                        <p className="mt-0.5 text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
+                          Leave blank to use the built-in Spotibai ID, or override{' '}
+                          <code className="font-mono">SPOTIBAI_DISCORD_CLIENT_ID</code>.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void window.reZero?.openExternal('https://discord.com/developers/applications')
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-black/[0.05] px-2.5 py-1.5 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
+                      >
+                        Developer Portal
+                        <ExternalLink size={11} />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="Using built-in Spotibai ID (1579796534587957282)"
+                        value={discordClientIdInput}
+                        onChange={(e) => setDiscordClientIdInput(e.target.value)}
+                        className="h-9 min-w-[220px] flex-1 rounded-xl border border-black/[0.08] bg-white px-3 font-mono text-[12px] outline-none focus:border-black/25 dark:border-white/[0.1] dark:bg-[#1E1E22]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingDiscordId}
+                        className="rounded-xl bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                      >
+                        {savingDiscordId ? 'Saving…' : 'Save'}
+                      </button>
+                      {preferences.discordRpcClientId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiscordClientIdInput('');
+                            void updatePreferences({ discordRpcClientId: null });
+                          }}
+                          className="rounded-xl bg-black/[0.05] px-3 py-2 text-[12px] font-semibold text-[#6E6E73] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#98989F]"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-[#6E6E73] dark:text-[#98989F]">
+                      Works out of the box with Spotibai’s built-in Discord app (ID{' '}
+                      <code className="font-mono">1579796534587957282</code>). To use your own app,
+                      create one with art keys <code className="font-mono">spotibai_logo</code>,{' '}
+                      <code className="font-mono">spotibai_icon</code>, and{' '}
+                      <code className="font-mono">spotibai_paused</code> under{' '}
+                      <strong>Rich Presence → Art Assets</strong> and paste its ID above.
+                    </p>
+                  </form>
+                </>
+              );
+            })()}
+
             {/* ==================== REMOTE & BRIDGE ==================== */}
             {activeSection === 'remote' && (
               <>
@@ -2720,7 +3489,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     disabled={remoteBusy || status !== 'connected'}
                     onChange={(v) => void handleToggleRemote(v)}
                     label="LAN Mobile Remote"
-                    description="Control SpotiMobai from your phone on the same Wi-Fi network."
+                    description="Control Spotibai from your phone on the same Wi-Fi network."
                   />
 
                   {remoteStatus?.enabled && (
@@ -3011,58 +3780,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   </div>
                 </div>
 
-                {/* Rust Native Core Telemetry (Android / Mobile) */}
-                {mobile && rustMetrics && (
-                  <div className={cardCls}>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
-                        Rust Native Core (spotimobai-core)
-                      </p>
-                      <span className="rounded-full bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-orange-600 dark:text-orange-400">
-                        {rustMetrics.engine} v{rustMetrics.version ?? '0.1.0'}
-                      </span>
-                    </div>
-                    <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12.5px]">
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Loopback Port</span>
-                        <span className="font-mono font-semibold tabular-nums">
-                          127.0.0.1:{rustMetrics.port ?? '—'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Stream Cache</span>
-                        <span className="font-semibold tabular-nums">
-                          {rustMetrics.streamCacheEntries ?? 0} entries
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">HLS Disk Cache</span>
-                        <span className="font-semibold tabular-nums">
-                          {formatFileSize(rustMetrics.hlsCacheBytes ?? 0)} ({rustMetrics.hlsCacheEntries ?? 0})
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Live BG Storage</span>
-                        <span className="font-semibold tabular-nums">
-                          {rustMetrics.liveBgBytes ? formatFileSize(rustMetrics.liveBgBytes) : 'Empty'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Proxied Traffic</span>
-                        <span className="font-semibold tabular-nums">
-                          {formatFileSize(rustMetrics.totalBytesProxied ?? 0)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#6E6E73] dark:text-[#98989F]">Active Streams</span>
-                        <span className="font-semibold tabular-nums">
-                          {rustMetrics.activeStreams ?? 0}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {/* Live Logs */}
                 <div className={`${cardCls} flex flex-col gap-3`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3137,24 +3854,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               <div className={`${cardCls} flex flex-col gap-4`}>
                 <div>
                   <p className="text-[16px] font-bold text-[#111111] dark:text-[#F5F5F7]">
-                    {mobile ? 'SpotiMobai Android (Rust Core)' : 'SpotiMobai Desktop'}
+                    Spotibai Desktop
                   </p>
                   <p className="mt-1 text-[12.5px] leading-relaxed text-[#55555B] dark:text-[#A1A1AA]">
-                    {mobile ? (
-                      <>
-                        Android music client powered by a native Rust core (
-                        <code className="font-mono text-[11.5px]">spotimobai-core</code> via JNI:
-                        Tokio + Axum loopback proxy, concurrent HLS assembler, and persistent LIVE BG
-                        media server) and 48 kHz Web Audio DSP.
-                      </>
-                    ) : (
-                      <>
-                        Minimalist Windows desktop music client powered by an in-process Kaijin audio
-                        engine (<code className="font-mono text-[11.5px]">youtubei.js</code> +{' '}
-                        <code className="font-mono text-[11.5px]">yt-dlp</code>) and 48 kHz Web Audio
-                        DSP.
-                      </>
-                    )}
+                    Minimalist Windows desktop music client powered by an in-process Kaijin audio
+                    engine (<code className="font-mono text-[11.5px]">youtubei.js</code> +{' '}
+                    <code className="font-mono text-[11.5px]">yt-dlp</code>) and 48 kHz Web Audio
+                    DSP.
                   </p>
                 </div>
                 <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />

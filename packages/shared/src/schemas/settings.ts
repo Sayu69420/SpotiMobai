@@ -59,17 +59,24 @@ export const ExtractedPaletteSchema = z.object({
 });
 export type ExtractedPalette = z.infer<typeof ExtractedPaletteSchema>;
 
-export const BackgroundMediaTypeSchema = z.enum(['image', 'video']);
-export type BackgroundMediaType = z.infer<typeof BackgroundMediaTypeSchema>;
+export const CustomBackgroundMediaKindSchema = z.enum(['image', 'gif', 'video']);
+export type CustomBackgroundMediaKind = z.infer<typeof CustomBackgroundMediaKindSchema>;
+
+export function inferBackgroundMediaKind(fileName?: string | null): CustomBackgroundMediaKind {
+  if (!fileName) return 'image';
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video';
+  if (lower.endsWith('.gif')) return 'gif';
+  return 'image';
+}
 
 export const CustomBackgroundConfigSchema = z.object({
   enabled: z.boolean().default(false),
   imageFileName: z.string().nullable().default(null),
-  mediaType: BackgroundMediaTypeSchema.default('image'),
-  mimeType: z.string().nullable().default(null),
-  liveEnabled: z.boolean().default(true),
-  playbackSpeed: z.number().min(0.25).max(2.0).default(1.0),
-  pauseWhenBackgrounded: z.boolean().default(true),
+  mediaKind: CustomBackgroundMediaKindSchema.default('image'),
+  posterFileName: z.string().nullable().default(null),
+  playbackRate: z.number().min(0.25).max(2.0).default(1.0),
+  pauseWhenUnfocused: z.boolean().default(true),
   positionX: z.number().min(0).max(100).default(50),
   positionY: z.number().min(0).max(100).default(50),
   zoom: z.number().min(100).max(200).default(100),
@@ -131,12 +138,33 @@ export const BridgeSettingsSchema = z.object({
 });
 export type BridgeSettings = z.infer<typeof BridgeSettingsSchema>;
 
+export const DiscordRpcActivityTypeSchema = z.enum(['listening', 'playing']);
+export type DiscordRpcActivityType = z.infer<typeof DiscordRpcActivityTypeSchema>;
+
+export const DiscordRpcStatusStateSchema = z.enum([
+  'connected',
+  'discord-not-running',
+  'missing-client-id',
+  'disabled',
+  'error',
+]);
+export type DiscordRpcStatusState = z.infer<typeof DiscordRpcStatusStateSchema>;
+
+export const DiscordRpcStatusSchema = z.object({
+  state: DiscordRpcStatusStateSchema,
+  clientIdConfigured: z.boolean(),
+  pipeIndex: z.number().int().min(0).max(9).nullable(),
+  lastError: z.string().nullable(),
+  activeTrackTitle: z.string().nullable(),
+});
+export type DiscordRpcStatus = z.infer<typeof DiscordRpcStatusSchema>;
+
 export const DesktopPreferencesSchema = z.object({
   bridgeUrl: z.url(),
   bridgeToken: z.string(),
   theme: ThemeModeSchema,
   windowOpacity: z.number().int().min(55).max(100).default(88),
-  blurIntensity: z.number().int().min(8).max(32).default(20),
+  blurIntensity: z.number().int().min(8).max(32).default(12),
   dynamicTintEnabled: z.boolean().default(true),
   dynamicTintIntensity: z.number().int().min(0).max(100).default(65),
   texturePreset: TexturePresetSchema.default('none'),
@@ -144,11 +172,10 @@ export const DesktopPreferencesSchema = z.object({
   customBackground: CustomBackgroundConfigSchema.default({
     enabled: false,
     imageFileName: null,
-    mediaType: 'image',
-    mimeType: null,
-    liveEnabled: true,
-    playbackSpeed: 1.0,
-    pauseWhenBackgrounded: true,
+    mediaKind: 'image',
+    posterFileName: null,
+    playbackRate: 1.0,
+    pauseWhenUnfocused: true,
     positionX: 50,
     positionY: 50,
     zoom: 100,
@@ -161,10 +188,11 @@ export const DesktopPreferencesSchema = z.object({
     extractedPalette: null,
   }),
   performanceMode: z.boolean().default(false),
-  efficiencyMode: EfficiencyModeSchema.default('off'),
+  efficiencyMode: EfficiencyModeSchema.default('auto'),
   minimizeToTray: z.boolean().default(false),
   startMinimized: z.boolean().default(false),
   keepBackendRunning: z.boolean().default(false),
+  alwaysShowProfilePicker: z.boolean().default(false),
   crossfadeEnabled: z.boolean().default(false),
   crossfadeDurationSec: z.number().int().min(0).max(12).default(4),
   audioOutputDeviceId: z.string().default('default'),
@@ -192,6 +220,12 @@ export const DesktopPreferencesSchema = z.object({
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   }),
+  discordRpcEnabled: z.boolean().default(true),
+  discordRpcActivityType: DiscordRpcActivityTypeSchema.default('listening'),
+  discordRpcShowTimestamps: z.boolean().default(true),
+  discordRpcHideWhenPaused: z.boolean().default(false),
+  discordRpcShowSourceButton: z.boolean().default(false),
+  discordRpcClientId: z.string().nullable().default(null),
 });
 export type DesktopPreferences = z.infer<typeof DesktopPreferencesSchema>;
 

@@ -1,5 +1,6 @@
 import type {
   AudioEngineStatus,
+  CustomBackgroundMediaKind,
   DesktopPreferences,
   LibraryUpdatePayload,
   LogEntry,
@@ -9,8 +10,9 @@ import type {
   RemoteStatus,
   StateSnapshotPayload,
   ToastPayload,
+  Track,
 } from '@kaijin-re-zero/shared';
-import { apiClient, setApiTransport } from '@/lib/apiClient';
+import { apiClient, setApiCommandTransport } from '@/lib/apiClient';
 import {
   setLocalSocketBridge,
   type LocalSocketBridge,
@@ -29,28 +31,15 @@ import {
   type ProxyResolvedStream,
 } from './engine';
 import { getRecentLogs } from './logger';
-import { isNativeCapacitor, isTauriDesktop } from './mode';
+import { isNativeCapacitor } from './mode';
 import { setMobileFetchProxyBase } from './net';
 import { ReZeroNative, type NativeStreamInfo } from './nativePlugin';
 import { EngineError } from './repos';
 import type { ProviderUrlResolution } from './types';
 
-function tauriInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-  const internals = (
-    window as unknown as {
-      __TAURI_INTERNALS__?: {
-        invoke?: (command: string, payload?: Record<string, unknown>) => Promise<T>;
-      };
-    }
-  ).__TAURI_INTERNALS__;
-  if (!internals?.invoke) {
-    return Promise.reject(new Error('Tauri runtime is unavailable'));
-  }
-  return internals.invoke(cmd, args);
-}
-
 const PREFS_STORAGE_KEY = 're-zero-desktop-prefs';
 const DEFAULT_MUSIC_DIR = '/storage/emulated/0/Music';
+const SEARCH_HISTORY_STORAGE_KEY = 're-zero-mobile-search-history:v1';
 
 interface ReZeroMobileGlobals {
   __reZeroResolveStream?: (requestId: string, paramsJson: string) => void;
@@ -87,6 +76,25 @@ function writeStoredPrefs(value: Partial<DesktopPreferences>): void {
   }
 }
 
+function toMediaKind(
+  mediaType?: 'image' | 'video',
+  mime?: string,
+  fileName?: string,
+  animated?: boolean,
+): CustomBackgroundMediaKind {
+  if (mediaType === 'video' || /\.(mp4|m4v|webm)$/i.test(fileName || '')) {
+    return 'video';
+  }
+  if (
+    animated ||
+    (mime && mime.toLowerCase().includes('gif')) ||
+    /\.gif$/i.test(fileName || '')
+  ) {
+    return 'gif';
+  }
+  return 'image';
+}
+
 function loadRuntimeInfo(): Promise<AudioSourceRuntimeUrl> {
   if (runtimeInfo) return Promise.resolve(runtimeInfo);
   if (!runtimeInfoPromise) {
@@ -102,35 +110,15 @@ function loadRuntimeInfo(): Promise<AudioSourceRuntimeUrl> {
             port: typeof native.port === 'number' ? native.port : null,
           };
         } catch (err) {
-          console.warn('[SpotiMobai Mobile] Native runtime info unavailable, falling back to origin:', err);
+          console.warn(
+            '[SpotiMobai Mobile] Native runtime info unavailable, falling back to origin:',
+            err,
+          );
           info = {
             bridgeUrl: window.location.origin,
             bridgeToken: '',
             host: window.location.hostname || '127.0.0.1',
             port: window.location.port ? Number(window.location.port) : null,
-          };
-        }
-      } else if (isTauriDesktop()) {
-        try {
-          const native = await tauriInvoke<{
-            host: string;
-            port: number;
-            baseUrl: string;
-            token: string;
-          }>('get_runtime_info');
-          info = {
-            bridgeUrl: native.baseUrl || `http://127.0.0.1:${native.port}`,
-            bridgeToken: native.token || '',
-            host: native.host || '127.0.0.1',
-            port: typeof native.port === 'number' ? native.port : null,
-          };
-        } catch (err) {
-          console.warn('[SpotiMobai Desktop Rust] Runtime info unavailable:', err);
-          info = {
-            bridgeUrl: window.location.origin,
-            bridgeToken: '',
-            host: '127.0.0.1',
-            port: null,
           };
         }
       } else {
@@ -173,13 +161,6 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
     try {
       const res = await ReZeroNative.fetchImageDataUrl({ url });
       return res?.dataUrl ?? null;
-    } catch {
-      // fall through to fetch
-    }
-  } else if (isTauriDesktop()) {
-    try {
-      const dataUrl = await tauriInvoke<string | null>('fetch_image_data_url', { url });
-      return dataUrl ?? null;
     } catch {
       // fall through to fetch
     }
@@ -253,10 +234,8 @@ async function importBackgroundOnDevice(): Promise<{
   error?: string;
   fileName?: string;
   dataUrl?: string;
-  mediaType?: 'image' | 'video';
-  mimeType?: string;
-  sizeBytes?: number;
-  animated?: boolean;
+  mediaUrl?: string;
+  mediaKind?: CustomBackgroundMediaKind;
   width?: number;
   height?: number;
 }> {
@@ -271,52 +250,13 @@ async function importBackgroundOnDevice(): Promise<{
       }
       const mediaUrl =
         res.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(res.fileName)}`;
+      const mediaKind = toMediaKind(res.mediaType, res.mime, res.fileName, res.animated);
       return {
         ok: true,
         fileName: res.fileName,
         dataUrl: mediaUrl,
-        mediaType: res.mediaType ?? 'image',
-        mimeType: res.mime,
-        sizeBytes: res.sizeBytes,
-        animated: res.animated,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to pick live background.',
-      };
-    }
-  }
-
-  // Native Windows Tauri v2: native file dialog -> Rust live_bg storage & HTTP 206 server
-  if (isTauriDesktop()) {
-    try {
-      const info = await loadRuntimeInfo();
-      const res = await tauriInvoke<{
-        ok?: boolean;
-        canceled?: boolean;
-        error?: string;
-        fileName?: string;
-        mime?: string;
-        mediaType?: 'image' | 'video';
-        sizeBytes?: number;
-        animated?: boolean;
-        url?: string;
-      }>('pick_live_background');
-      if (res.canceled) return { ok: false, canceled: true };
-      if (!res.ok || !res.fileName) {
-        return { ok: false, error: res.error || 'Failed to import live background.' };
-      }
-      const mediaUrl =
-        res.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(res.fileName)}`;
-      return {
-        ok: true,
-        fileName: res.fileName,
-        dataUrl: mediaUrl,
-        mediaType: res.mediaType ?? 'image',
-        mimeType: res.mime,
-        sizeBytes: res.sizeBytes,
-        animated: res.animated,
+        mediaUrl,
+        mediaKind,
       };
     } catch (err) {
       return {
@@ -372,10 +312,8 @@ async function importBackgroundOnDevice(): Promise<{
       ok: true,
       fileName: payload.fileName,
       dataUrl: mediaUrl,
-      mediaType: payload.mediaType ?? 'image',
-      mimeType: payload.mime,
-      sizeBytes: payload.sizeBytes,
-      animated: payload.animated,
+      mediaUrl,
+      mediaKind: toMediaKind(payload.mediaType, payload.mime, payload.fileName, payload.animated),
     };
   } catch (err) {
     return {
@@ -402,22 +340,7 @@ async function readBackgroundMediaUrl(fileName: string): Promise<string | null> 
       if (meta.active && meta.fileName) {
         if (!fileName || meta.fileName === fileName) {
           return (
-            meta.url ||
-            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`
-          );
-        }
-      }
-    } else if (isTauriDesktop()) {
-      const meta = await tauriInvoke<{
-        active?: boolean;
-        fileName?: string;
-        url?: string;
-      }>('get_live_background');
-      if (meta.active && meta.fileName) {
-        if (!fileName || meta.fileName === fileName) {
-          return (
-            meta.url ||
-            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`
+            meta.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`
           );
         }
       }
@@ -445,7 +368,7 @@ async function listBackgroundLibrary(): Promise<
     subtitle?: string;
     fileName: string;
     dataUrl: string;
-    mediaType: 'image' | 'video';
+    mediaKind: CustomBackgroundMediaKind;
     mimeType: string;
     sizeBytes?: number;
     animated?: boolean;
@@ -462,27 +385,33 @@ async function listBackgroundLibrary(): Promise<
     return raw
       .filter(
         (item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === 'object' && typeof (item as { fileName?: unknown }).fileName === 'string'),
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as { fileName?: unknown }).fileName === 'string',
+          ),
       )
       .map((item) => {
         const fileName = String(item.fileName);
         const mediaType: 'image' | 'video' =
           item.mediaType === 'video' || /\.(mp4|m4v|webm)$/i.test(fileName) ? 'video' : 'image';
+        const mimeType =
+          typeof item.mimeType === 'string'
+            ? item.mimeType
+            : mediaType === 'video'
+              ? 'video/mp4'
+              : 'image/png';
+        const animated = typeof item.animated === 'boolean' ? item.animated : mediaType === 'video';
         return {
           id: typeof item.id === 'string' ? item.id : fileName,
           label: typeof item.label === 'string' ? item.label : fileName,
           subtitle: typeof item.subtitle === 'string' ? item.subtitle : undefined,
           fileName,
           dataUrl: `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(fileName)}`,
-          mediaType,
-          mimeType:
-            typeof item.mimeType === 'string'
-              ? item.mimeType
-              : mediaType === 'video'
-                ? 'video/mp4'
-                : 'image/png',
+          mediaKind: toMediaKind(mediaType, mimeType, fileName, animated),
+          mimeType,
           sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
-          animated: typeof item.animated === 'boolean' ? item.animated : mediaType === 'video',
+          animated,
         };
       });
   } catch {
@@ -494,7 +423,7 @@ async function getActiveBackgroundMeta(): Promise<{
   active: boolean;
   fileName?: string;
   dataUrl?: string;
-  mediaType?: 'image' | 'video';
+  mediaKind?: CustomBackgroundMediaKind;
   mimeType?: string;
   animated?: boolean;
 } | null> {
@@ -507,32 +436,8 @@ async function getActiveBackgroundMeta(): Promise<{
           active: true,
           fileName: meta.fileName,
           dataUrl:
-            meta.url ||
-            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`,
-          mediaType: meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image'),
-          mimeType: meta.mime,
-          animated: meta.animated,
-        };
-      }
-      return { active: false };
-    }
-    if (isTauriDesktop()) {
-      const meta = await tauriInvoke<{
-        active?: boolean;
-        fileName?: string;
-        url?: string;
-        mime?: string;
-        mediaType?: 'image' | 'video';
-        animated?: boolean;
-      }>('get_live_background');
-      if (meta.active && meta.fileName) {
-        return {
-          active: true,
-          fileName: meta.fileName,
-          dataUrl:
-            meta.url ||
-            `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`,
-          mediaType: meta.mediaType ?? (/\.(mp4|m4v|webm)$/i.test(meta.fileName) ? 'video' : 'image'),
+            meta.url || `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(meta.fileName)}`,
+          mediaKind: toMediaKind(meta.mediaType, meta.mime, meta.fileName, meta.animated),
           mimeType: meta.mime,
           animated: meta.animated,
         };
@@ -554,7 +459,12 @@ async function getActiveBackgroundMeta(): Promise<{
           active: true,
           fileName: data.active.fileName,
           dataUrl: `${info.bridgeUrl}/api/bg/live/${encodeURIComponent(data.active.fileName)}`,
-          mediaType: data.active.mediaType ?? 'image',
+          mediaKind: toMediaKind(
+            data.active.mediaType,
+            data.active.mime,
+            data.active.fileName,
+            data.active.animated,
+          ),
           mimeType: data.active.mime,
           animated: data.active.animated,
         };
@@ -575,8 +485,6 @@ async function clearBackgroundOnDevice(): Promise<boolean> {
   try {
     if (isNativeCapacitor()) {
       await ReZeroNative.clearLiveBackground();
-    } else if (isTauriDesktop()) {
-      await tauriInvoke('clear_live_background');
     } else {
       const info = await loadRuntimeInfo();
       await fetch(`${info.bridgeUrl}/api/bg/live`, { method: 'DELETE' });
@@ -587,61 +495,373 @@ async function clearBackgroundOnDevice(): Promise<boolean> {
   return true;
 }
 
+// --- Local search history helper for mobile ---
+
+interface StoredSearchHistoryItem {
+  id: number;
+  query: string;
+  source: string;
+  searchedAt: string;
+}
+
+function readMobileSearchHistory(): StoredSearchHistoryItem[] {
+  try {
+    const raw = window.localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as StoredSearchHistoryItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeMobileSearchHistory(items: StoredSearchHistoryItem[]): void {
+  try {
+    window.localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
+  } catch {
+    // ignore
+  }
+}
+
+// --- v3.0.0 Tauri Command -> MobileEngine dispatcher ---
+
+async function dispatchMobileTauriCommand(
+  cmd: string,
+  args: Record<string, unknown> = {},
+): Promise<unknown> {
+  const req = (
+    method: string,
+    endpoint: string,
+    opts?: {
+      query?: Record<string, string | number | boolean | null | undefined>;
+      body?: unknown;
+    },
+  ) =>
+    mobileEngine.request({
+      method,
+      endpoint,
+      query: opts?.query,
+      body: opts?.body,
+    });
+
+  switch (cmd) {
+    // Health & Settings
+    case 'health_get':
+      return req('GET', '/api/health');
+    case 'settings_get':
+      return req('GET', '/api/settings');
+    case 'settings_patch':
+      return req('PATCH', '/api/settings', { body: args.patch });
+
+    // Player & DSP
+    case 'player_get':
+      return req('GET', '/api/player');
+    case 'player_toggle':
+      return req('POST', '/api/player/toggle', { body: {} });
+    case 'player_pause':
+      return req('POST', '/api/player/pause', { body: {} });
+    case 'player_resume':
+      return req('POST', '/api/player/resume', { body: {} });
+    case 'player_replay':
+      return req('POST', '/api/player/replay', { body: {} });
+    case 'player_stop':
+      return req('POST', '/api/player/stop', { body: {} });
+    case 'player_previous':
+      return req('POST', '/api/player/previous', { body: {} });
+    case 'player_skip':
+      return req('POST', '/api/player/skip', { body: args.payload ?? {} });
+    case 'player_seek':
+      return req('POST', '/api/player/seek', { body: args.payload ?? {} });
+    case 'player_volume':
+      return req('POST', '/api/player/volume', { body: args.payload ?? {} });
+    case 'player_loop':
+      return req('POST', '/api/player/loop', { body: args.payload ?? {} });
+    case 'player_shuffle':
+      return req('POST', '/api/player/shuffle', { body: {} });
+    case 'player_autoplay':
+      return req('POST', '/api/player/autoplay', { body: args.payload ?? {} });
+    case 'player_eq':
+      return req('POST', '/api/player/eq', { body: args.payload ?? {} });
+    case 'player_eq_presets_get':
+      return req('GET', '/api/player/eq/presets');
+    case 'player_eq_presets_create':
+      return req('POST', '/api/player/eq/presets', { body: args.payload ?? {} });
+    case 'player_eq_presets_delete':
+      return req('DELETE', `/api/player/eq/presets/${encodeURIComponent(String(args.name ?? ''))}`);
+    case 'player_filter':
+      return req('POST', '/api/player/filter', { body: args.payload ?? {} });
+    case 'player_timescale':
+      return req('POST', '/api/player/timescale', { body: args.payload ?? {} });
+
+    // Queue
+    case 'queue_get':
+      return req('GET', '/api/queue');
+    case 'queue_play':
+      return req('POST', '/api/queue/play', { body: args.payload ?? {} });
+    case 'queue_jump':
+      return req('POST', '/api/queue/jump', { body: args.payload ?? {} });
+    case 'queue_move':
+      return req('POST', '/api/queue/move', { body: args.payload ?? {} });
+    case 'queue_remove_item':
+      return req(
+        'DELETE',
+        `/api/queue/item/${encodeURIComponent(String(args.queueItemId ?? ''))}`,
+      );
+    case 'queue_clear':
+      return req('DELETE', '/api/queue');
+
+    // Search & Local Files
+    case 'search_tracks':
+      return req('GET', '/api/search', {
+        query: {
+          q: String(args.query ?? ''),
+          source: typeof args.source === 'string' ? args.source : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : 15,
+        },
+      });
+    case 'search_instant':
+      return req('GET', '/api/search/instant', {
+        query: {
+          q: String(args.query ?? ''),
+          limit: typeof args.limit === 'number' ? args.limit : 12,
+        },
+      });
+    case 'local_get_files':
+      return req('GET', '/api/local/files', {
+        query: { q: typeof args.q === 'string' ? args.q : undefined },
+      });
+    case 'local_rescan_files':
+      return req('POST', '/api/local/rescan');
+
+    // Audio Meta & Prefetch
+    case 'audio_get_meta': {
+      const track = (args.track ?? {}) as Partial<Track>;
+      return req('GET', '/api/audio/meta', {
+        query: {
+          identifier: track.identifier,
+          uri: track.uri ?? undefined,
+          localPath: track.localPath ?? undefined,
+          source: track.source,
+          title: track.title,
+          author: track.author,
+          durationMs: track.durationMs,
+          isrc: track.isrc ?? undefined,
+        },
+      });
+    }
+    case 'audio_prefetch':
+      return req('POST', '/api/audio/prefetch', { body: { tracks: args.tracks ?? [] } });
+
+    // History, Session, Stats
+    case 'history_get':
+      return req('GET', '/api/history', {
+        query: {
+          limit: typeof args.limit === 'number' ? args.limit : 30,
+          unique: typeof args.unique === 'boolean' ? args.unique : true,
+        },
+      });
+    case 'history_record':
+      return req('POST', '/api/history', { body: args.payload ?? {} });
+    case 'history_commit':
+      return req('POST', '/api/history/commit', { body: args.payload ?? {} });
+    case 'history_clear':
+      return req('DELETE', '/api/history');
+    case 'session_get':
+      return req('GET', '/api/session');
+    case 'session_save':
+      return req('PUT', '/api/session', { body: args.session ?? {} });
+    case 'stats_get':
+      return req('GET', '/api/stats', {
+        query: { topLimit: typeof args.topLimit === 'number' ? args.topLimit : 10 },
+      });
+
+    // Favorites
+    case 'favorites_get':
+      return req('GET', '/api/favorites');
+    case 'favorites_toggle':
+      return req('POST', '/api/favorites/toggle', { body: args.payload ?? {} });
+
+    // Playlists
+    case 'playlists_get':
+      return req('GET', '/api/playlists');
+    case 'playlists_create':
+      return req('POST', '/api/playlists', { body: args.payload ?? {} });
+    case 'playlists_get_by_id':
+      return req('GET', `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}`);
+    case 'playlists_update':
+      return req('PATCH', `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}`, {
+        body: args.payload ?? {},
+      });
+    case 'playlists_delete':
+      return req('DELETE', `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}`);
+    case 'playlists_add_tracks':
+      return req(
+        'POST',
+        `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}/tracks`,
+        { body: args.payload ?? {} },
+      );
+    case 'playlists_reorder_tracks':
+      return req(
+        'PATCH',
+        `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}/tracks/reorder`,
+        { body: args.payload ?? {} },
+      );
+    case 'playlists_remove_track':
+      return req(
+        'DELETE',
+        `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}/tracks/${encodeURIComponent(String(args.entryId ?? ''))}`,
+      );
+    case 'playlists_play':
+      return req(
+        'POST',
+        `/api/playlists/${encodeURIComponent(String(args.id ?? ''))}/play`,
+        { body: args.payload ?? {} },
+      );
+    case 'playlists_import':
+      return req('POST', '/api/playlists/import', { body: args.payload ?? {} });
+
+    // Lyrics
+    case 'lyrics_get':
+      return req('GET', '/api/lyrics', {
+        query: {
+          title: typeof args.title === 'string' ? args.title : '',
+          artist: typeof args.artist === 'string' ? args.artist : undefined,
+          durationMs: typeof args.durationMs === 'number' ? args.durationMs : undefined,
+        },
+      });
+
+    // Discovery & Artist
+    case 'discovery_home':
+      return req('GET', '/api/discovery/home');
+    case 'discovery_daily_mix_refresh':
+      return req('POST', '/api/discovery/daily-mix/refresh');
+    case 'discovery_daily_mix_play':
+      return req('POST', '/api/discovery/daily-mix/play', { body: {} });
+    case 'discovery_related':
+      return req('POST', '/api/discovery/related', { body: args.payload ?? {} });
+    case 'discovery_dismiss':
+      return req('POST', '/api/discovery/dismiss', {
+        body: { trackIdentifier: args.trackIdentifier },
+      });
+    case 'artist_get_profile':
+      return req(
+        'GET',
+        `/api/artists/${encodeURIComponent(String(args.artistName ?? ''))}`,
+        {
+          query: {
+            refresh: args.refresh ? '1' : undefined,
+            browseId: typeof args.browseId === 'string' ? args.browseId : undefined,
+          },
+        },
+      );
+
+    // Sources
+    case 'sources_get_status':
+      return req('GET', '/api/sources/status');
+    case 'sources_check_ytdlp_update':
+      return req('POST', '/api/sources/ytdlp/check');
+    case 'sources_update_ytdlp':
+      return req('POST', '/api/sources/ytdlp/update');
+    case 'sources_get_spotify_status':
+      return req('GET', '/api/sources/spotify');
+    case 'sources_save_spotify_credentials':
+      return req('POST', '/api/sources/spotify', { body: args.payload ?? {} });
+    case 'sources_clear_spotify_credentials':
+      return req('DELETE', '/api/sources/spotify');
+
+    // Media Cache & Offline Downloads
+    case 'cache_get_stats':
+      return req('GET', '/api/cache/stats');
+    case 'cache_get_tracks':
+      return req('GET', '/api/cache/tracks');
+    case 'cache_patch_config':
+      return req('PATCH', '/api/cache/config', { body: args.payload ?? {} });
+    case 'cache_clear':
+      return req('DELETE', '/api/cache');
+    case 'cache_download_track':
+      return req('POST', '/api/offline/download', { body: { track: args.track } });
+    case 'cache_delete_track':
+      return req(
+        'DELETE',
+        `/api/offline/tracks/${encodeURIComponent(String(args.cacheKey ?? ''))}`,
+      );
+    case 'cache_clear_audio':
+      return req('DELETE', '/api/offline/tracks');
+
+    // Diagnostics & Remote
+    case 'diagnostics_get':
+      return req('GET', '/api/diagnostics');
+    case 'diagnostics_client_event':
+      return req('POST', '/api/diagnostics/client-event', { body: args.event ?? {} });
+    case 'remote_get_status':
+      return req('GET', '/api/remote/status');
+    case 'remote_toggle':
+      return req('POST', '/api/remote/toggle', { body: { enabled: args.enabled } });
+    case 'remote_regenerate':
+      return req('POST', '/api/remote/regenerate');
+
+    // Search History (localStorage-backed on mobile)
+    case 'search_history_get': {
+      const limit = typeof args.limit === 'number' ? args.limit : 12;
+      return { items: readMobileSearchHistory().slice(0, limit) };
+    }
+    case 'search_history_record': {
+      const query = String(args.query ?? '').trim();
+      const source = String(args.source ?? 'all');
+      if (!query) return { item: null };
+      const existing = readMobileSearchHistory().filter(
+        (it) => it.query.toLowerCase() !== query.toLowerCase(),
+      );
+      const item: StoredSearchHistoryItem = {
+        id: Date.now(),
+        query,
+        source,
+        searchedAt: new Date().toISOString(),
+      };
+      writeMobileSearchHistory([item, ...existing]);
+      return { item };
+    }
+    case 'search_history_clear': {
+      const prev = readMobileSearchHistory().length;
+      writeMobileSearchHistory([]);
+      return { cleared: true, deletedCount: prev };
+    }
+
+    // Profiles (single default local profile on mobile)
+    case 'profiles_list': {
+      const defaultProfile = {
+        id: 'default',
+        name: 'SpotiMobai',
+        avatarColor: '#6366f1',
+        avatarImageDataUrl: null,
+        createdAt: new Date(0).toISOString(),
+        lastUsedAt: new Date().toISOString(),
+        isDefault: true,
+      };
+      return { profiles: [defaultProfile], activeProfileId: 'default' };
+    }
+
+    default:
+      throw new EngineError(404, 'UNSUPPORTED_MOBILE_CMD', `Unsupported mobile command: ${cmd}`);
+  }
+}
+
 function createReZeroShim(): ReZeroElectronApi {
   const noopUnsub = () => () => undefined;
-  const tauri = isTauriDesktop();
-  let miniModeLocal = false;
-  const maxListeners = new Set<(maximized: boolean) => void>();
 
   const shim: ReZeroElectronApi = {
     windowControls: {
-      minimize: async () => {
-        if (tauri) await tauriInvoke('window_minimize').catch(() => undefined);
-      },
-      toggleMaximize: async () => {
-        if (tauri) {
-          const next = await tauriInvoke<boolean>('window_toggle_maximize').catch(() => false);
-          for (const cb of maxListeners) cb(next);
-          return next;
-        }
-        return false;
-      },
+      minimize: async () => undefined,
+      toggleMaximize: async () => false,
       close: async () => {
-        if (tauri) {
-          await tauriInvoke('window_close').catch(() => undefined);
-          return;
-        }
         if (isNativeCapacitor()) {
           await ReZeroNative.moveToBackground().catch(() => undefined);
         }
       },
-      isMaximized: async () => {
-        if (tauri) {
-          return tauriInvoke<boolean>('window_is_maximized').catch(() => false);
-        }
-        return false;
-      },
-      startDragging: async () => {
-        if (tauri) {
-          await tauriInvoke('window_start_dragging').catch(() => undefined);
-        }
-      },
-      onMaximizedChange: (cb) => {
-        maxListeners.add(cb);
-        return () => {
-          maxListeners.delete(cb);
-        };
-      },
-      setMiniMode: async (enabled) => {
-        if (tauri) {
-          miniModeLocal = await tauriInvoke<boolean>('window_set_mini_mode', { enabled }).catch(
-            () => enabled,
-          );
-          return miniModeLocal;
-        }
-        return enabled;
-      },
-      isMiniMode: async () => miniModeLocal,
+      isMaximized: async () => false,
+      onMaximizedChange: noopUnsub,
+      setMiniMode: async (enabled) => enabled,
+      isMiniMode: async () => false,
       onMiniModeChange: noopUnsub,
       onVisibilityChange: noopUnsub,
       onPowerStateChange: noopUnsub,
@@ -675,7 +895,9 @@ function createReZeroShim(): ReZeroElectronApi {
       onStatusChange: noopUnsub,
       restart: async () => buildBackendStatus(),
       getLogs: async () =>
-        getRecentLogs().map((entry) => `${entry.timestamp} [${entry.level}] ${entry.scope}: ${entry.message}`),
+        getRecentLogs().map(
+          (entry) => `${entry.timestamp} [${entry.level}] ${entry.scope}: ${entry.message}`,
+        ),
     },
     audioSource: {
       getStatus: async (): Promise<AudioEngineStatus> => mobileEngine.audioSourceService.getStatus(),
@@ -696,13 +918,6 @@ function createReZeroShim(): ReZeroElectronApi {
       onAction: noopUnsub,
     },
     pickMusicFolder: async () => {
-      if (tauri) {
-        try {
-          return await tauriInvoke<string | null>('pick_music_folder');
-        } catch {
-          return null;
-        }
-      }
       if (!isNativeCapacitor()) return null;
       try {
         const res = await ReZeroNative.pickMusicFolder();
@@ -712,22 +927,9 @@ function createReZeroShim(): ReZeroElectronApi {
         return null;
       }
     },
-    getDefaultMusicDir: async () => {
-      if (tauri) {
-        try {
-          const dir = await tauriInvoke<string>('get_default_music_dir');
-          if (dir) return dir;
-        } catch {
-          // fall through
-        }
-      }
-      return DEFAULT_MUSIC_DIR;
-    },
+    getDefaultMusicDir: async () => DEFAULT_MUSIC_DIR,
     openExternal: async (url) => {
       try {
-        if (tauri) {
-          return await tauriInvoke<boolean>('open_external', { url });
-        }
         if (isNativeCapacitor()) {
           await ReZeroNative.openExternal({ url });
           return true;
@@ -738,16 +940,7 @@ function createReZeroShim(): ReZeroElectronApi {
         return false;
       }
     },
-    openCacheFolder: async () => {
-      if (tauri) {
-        try {
-          return await tauriInvoke<boolean>('open_offline_folder');
-        } catch {
-          return false;
-        }
-      }
-      return false;
-    },
+    openCacheFolder: async () => false,
     updateTrayState: () => undefined,
     onTrayAction: noopUnsub,
     fetchImageDataUrl: fetchImageAsDataUrl,
@@ -810,8 +1003,6 @@ class InProcessSocketBridge implements LocalSocketBridge {
     queueMicrotask(() => {
       if (!this.connected || this.handlers !== handlers) return;
       handlers.onConnect();
-      // Mirror the real socket flow: client emits state:request on connect,
-      // server answers with the current snapshot.
       const snapshot: StateSnapshotPayload = mobileEngine.getSnapshot();
       handlers.onStateSnapshot(snapshot);
     });
@@ -848,7 +1039,6 @@ class InProcessSocketBridge implements LocalSocketBridge {
       }
       return true;
     }
-    // diagnostics:subscribe / unsubscribe are unnecessary in-process (events are always forwarded)
     return true;
   }
 
@@ -924,40 +1114,8 @@ function registerNativeStreamResolver(): void {
   };
 }
 
-function registerTauriStreamResolver(): void {
-  const globals = getMobileGlobals();
-  globals.__reZeroResolveStream = (requestId: string, paramsJson: string) => {
-    let params: AudioStreamProxyParams = {};
-    try {
-      const parsed = JSON.parse(paramsJson || '{}') as unknown;
-      if (parsed && typeof parsed === 'object') params = parsed as AudioStreamProxyParams;
-    } catch {
-      params = {};
-    }
-    void (async () => {
-      try {
-        const stream = await mobileEngine.resolveStreamForProxy(params);
-        await tauriInvoke('resolve_stream_result', {
-          requestId,
-          ok: true,
-          stream: toNativeStreamInfo(stream),
-        });
-      } catch (err) {
-        const { code, message } = describeStreamError(err);
-        await tauriInvoke('resolve_stream_result', {
-          requestId,
-          ok: false,
-          errorCode: code,
-          errorMessage: message,
-        }).catch(() => undefined);
-      }
-    })();
-  };
-}
-
 function registerDevStreamResolver(): void {
   if (typeof EventSource === 'undefined') return;
-  // Vite dev middleware endpoints (see vite.config.ts) for browser-based mobile testing.
   const source = new EventSource('/__rezero_mobile/events');
   devEventsSource = source;
   source.addEventListener('resolve', (event) => {
@@ -1111,16 +1269,8 @@ export function installMobileRuntime(opts?: { mobileUi?: boolean }): void {
   // 1. window.reZero compatibility shim
   window.reZero = createReZeroShim();
 
-  // 2. In-process API transport
-  setApiTransport(async (req) => {
-    return mobileEngine.request({
-      method: req.method,
-      endpoint: req.endpoint,
-      query: req.query,
-      body: req.body,
-      signal: req.signal,
-    });
-  });
+  // 2. In-process v3.0.0 Tauri command transport
+  setApiCommandTransport(dispatchMobileTauriCommand);
 
   // 3. In-process socket bridge
   setLocalSocketBridge(new InProcessSocketBridge());
@@ -1128,15 +1278,12 @@ export function installMobileRuntime(opts?: { mobileUi?: boolean }): void {
   // 4. Stream resolving callbacks for the loopback proxy
   if (isNativeCapacitor()) {
     registerNativeStreamResolver();
-  } else if (isTauriDesktop()) {
-    registerTauriStreamResolver();
   } else {
     registerDevStreamResolver();
   }
 
   // 5. Kick off runtime info + audio engine initialization (non-blocking)
-  if (!isNativeCapacitor() && !isTauriDesktop()) {
-    // Browser dev mode: the Vite dev server doubles as the loopback proxy.
+  if (!isNativeCapacitor()) {
     setMobileFetchProxyBase(window.location.origin);
   }
   void loadRuntimeInfo().catch(() => undefined);

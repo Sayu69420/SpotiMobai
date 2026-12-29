@@ -8,7 +8,7 @@ import { ArrowLeft, Disc3, Play, RefreshCw, Shuffle, UserRound } from 'lucide-re
 import { ArtworkImage } from '@/components/ArtworkImage';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
-import { VirtualList } from '@/components/VirtualList';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { apiClient } from '@/lib/apiClient';
 import {
   DEFAULT_PASTEL_THEME,
@@ -46,7 +46,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const theme = useUiStore((s) => s.theme);
   const dynamicTintEnabled = useUiStore((s) => s.dynamicTintEnabled);
   const customBackground = useUiStore((s) => s.customBackground);
-  const performanceMode = useUiStore((s) => s.performanceMode || s.efficiencyActive);
+  const performanceMode = useUiStore((s) => s.performanceMode);
 
   const [profile, setProfile] = useState<ArtistProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -208,7 +208,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
         aria-label={`${displayName} profile`}
         className={`relative shrink-0 overflow-hidden rounded-3xl border px-5 py-5 transition-colors duration-300 sm:px-7 sm:py-6 ${
           glass
-            ? 'rz-glass-blur border-white/60 bg-white/60 backdrop-blur-md dark:border-white/[0.14] dark:bg-white/[0.055]'
+            ? 'border-white/55 bg-white/75 dark:border-white/[0.14] dark:bg-white/[0.06]'
             : 'border-black/[0.075] bg-white/85 dark:border-white/[0.1] dark:bg-white/[0.04]'
         }`}
         style={{
@@ -419,9 +419,11 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
             )}
           </div>
 
-          <VirtualList
+          <VirtualTrackList
             items={sortedItems}
-            itemHeight={58}
+            itemHeight={62}
+            overscan={8}
+            className="flex shrink-0 flex-col gap-0.5"
             getKey={(item) => item.track.identifier}
             renderItem={(item, idx) => {
               const parts: string[] = [];
@@ -452,7 +454,10 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
               <h2 className="mb-3.5 text-[18px] font-bold tracking-tight text-[var(--rz-ink)]">
                 Albums & Releases
               </h2>
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              <div
+                className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }}
+              >
                 {profile.releases.map((rel) => (
                   <button
                     key={rel.id}

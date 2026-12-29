@@ -2,91 +2,76 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
-## [2.0.8] - 2026-12-28
+## [3.0.0] - 2026-12-29
 
-### Pure Rust Core on Windows PC & Android
-- **Pure Rust + Tauri v2 Windows Desktop App:** Replaced the ~150 MB Electron runtime with a native Rust + WebView2 Windows app (`apps/desktop-tauri/`) powered by the shared `spotimobai-core` Rust crate (Tokio, Axum, rustls) — zero Electron, zero Node.js, tiny standalone portable `.exe` and NSIS installer.
-- **Rust Native Core on Android:** Replaced Java `StreamProxyServer` and `HlsAssembler` with `libspotimobai_core.so` (JNI/NDK across `arm64-v8a`, `armeabi-v7a`, `x86_64`).
-- **Live Backgrounds (Windows PC + Android):** Added **LIVE BG** support for looping MP4, WebM, animated GIF, animated WebP, and static images stored natively in Rust with HTTP 206 Range streaming, blur/dim/zoom/speed/auto-pause controls, and WCAG AA Auto Color Sync.
-- **Offline Song Downloads (Windows PC + Android):** Added Download buttons across track rows, Now Playing, Home cards, and context menus, backed by Rust's adaptive 1 MiB chunked HTTP 206 Range downloader, persistent `offline-songs/` storage, an always-visible **Offline Downloads** tab in Library, and 100% zero-network offline playback.
+### Native Rust Firebase Accounts & Offline-First Cloud Sync (`spotibai-sync`)
+- **100% Native Rust Firebase Client (Zero JS SDK):** Added `spotibai-sync` using the official Firebase Auth REST & Cloud Firestore REST v1 APIs over the pooled `reqwest` HTTP/2 client — zero `firebase` npm packages in WebView2, keeping sync active even while minimized and `TrySuspend()`ed.
+- **Auth & Google Sign-In:** Email/Password Register, Sign In, Password Reset, Email Verification, Delete Account, and optional Desktop Google OAuth2 PKCE loopback sign-in, backed by a Windows DPAPI-encrypted refresh token vault (`<userData>/auth/<profile_id>.vault`, `CRYPTPROTECT_UI_FORBIDDEN`).
+- **Offline-First SQLite Migration v4 (`004_cloud_sync_accounts`):** Reversible migration extending `profiles` with cloud account columns and unique partial `firebase_uid` index plus `sync_state` and `sync_tombstones` (22 tables total, automatic WAL checkpoint & pre-migration backup; `save_preferences_quiet` prevents pull re-dirty loops).
+- **Delta Sync & Hardened Rules:** Batched monthly history buckets, `> 1500`-track sharded playlist sync/reassembly, preference & allowlisted Discord RPC sync (excluding machine-local fields and client secrets), and hardened `firebase/firestore.rules` (default-deny, strict owner checks, `hasOnly` allowlists, immutability, size caps; verified on the Auth + Firestore Emulator suite).
+- **Glass Auth & Account UI:** Added frosted-glass `AuthModal` (Sign In / Create Account / Reset Password / Google PKCE / first-link merge prompt), cloud badges in Profile Picker & Quick Switcher, and **Settings → Account & Cloud Sync**.
 
-### Release Downloads
-- Windows Installer: `Spotibai-Setup-2.0.8-x64.exe`
-- Windows Portable: `Spotibai-Portable-2.0.8.exe`
-- Android APK: `SpotiMobai-2.0.8-android.apk`
+### Live Backgrounds (Animated GIF & MP4)
+- **Safe Media Import & WCAG AA Auto Color Sync:** Expanded Custom Background uploads to support animated `.gif` (`<= 25 MiB`) and looping `.mp4` (`<= 80 MiB`, H.264/AVC recommended) alongside static images, with magic-byte validation, Frame-0 static WebP poster baking, and deterministic k-means WCAG AA palette extraction.
+- **Streaming HTTP `206 Partial Content` Protocol:** Updated `spotibai://` (`/background/...`) to stream media with `HEAD`, `200`, `206 Partial Content` (`<= 2 MiB` bounded chunks, mid-file and suffix ranges), and `416 Range Not Satisfiable`.
+- **Zero-GPU Background Freeze & Controls:** Automatically pauses `<video>` (releasing DXVA/VRAM cleanly on unmount) and swaps animated GIFs to the pre-baked static WebP poster when unfocused, minimized, reduced-motion, or in Efficiency Mode. Added `LIVE · MP4` / `LIVE · GIF` preview pill, **Pause live background when unfocused / gaming** toggle, and **Video Speed** slider (`0.25×–2.0×`).
 
----
-
-## [2.0.7-android / PC] - 2026-12-16
-
-### CPU Optimization (idle)
-- **Ambient Mesh orbs are static:** removed the infinite float animations and the large
-  `blur()` filters from the background orbs. They kept the GPU busy while the app was
-  idle. Idle GPU use dropped from about 6.5 % to under 0.5 % on the test laptop.
-
-### Windows downloads renamed
-- Installer: `Spotibai-Setup-2.0.7-x64.exe`
-- Portable: `Spotibai-Portable-2.0.7.exe`
+### Playback Resilience & Suspend Working-Set Tuning
+- **YouTube Range Probe & Mid-Stream Recovery:** Added a 1-byte EOF HTTP Range probe to detect YouTube HTTP `403`/`410` and `1 MiB` A/B caps (`fexp=52227522`) before caching or handing to `symphonia`, with poisoned `visitor_data` recovery and automatic mid-stream URL refresh.
+- **Post-`TrySuspend` Trim Timing Fix:** Deferred `trim_process_tree_working_set()` into a `250 ms` delayed task inside the `TrySuspend` completion callback (only when `is_successful == true`), cutting hidden/suspended Private WS from `93.96 MB` → **`39.0 MB`** (`rust-host 1.15 MB`, `gpu-process 2.83 MB`, **`0%` GPU**), with **`388.8 ms` p50** cold startup (`12 ms` engine) and **`75.9 MB`** visible idle Private WS.
 
 ---
 
-## [2.0.6-android / PC] - 2026-12-16
+## [2.2.1] - 2026-12-26
 
-### CPU Optimization Pass (remaining items)
-- **Palette extraction in a Web Worker:** image decode and k-means run off the UI thread, with a main-thread fallback.
-- **Long lists virtualized:** search results, local files, Liked Songs, cached songs, artist tracks and queue history render only the visible rows.
-- **Smooth-scroll hooks on the shared scheduler:** EQ rulers and home carousels no longer own private animation loops.
-- Bench seek scenario now targets the real seek slider.
+### Real-World RAM & GPU Optimization Pass
+- **Visible Idle RAM Cut in Half:** Reduced non-CDP visible idle Private Working Set from `165.2 MB` → **`81.97 MB`** (**-50.4%**; Rust host **`1.15 MB`**).
+- **18× Smaller Decoded Artwork Memory:** Added an SSRF-guarded `spotibai://remote-art` WebP disk-LRU proxy (`160/280/544` buckets) and native Rust `image_extract_pastel_theme`, cutting decoded `<img>` RGBA across 83 album covers from `116.54 MB` → **`6.45 MB`** (**-94.5%**), active browsing + 48 kHz playback to **`146.50 MB` Priv WS**, and dedicated VRAM to **`133.41 MB`** (**-49.6%**).
+- **True Background & Occluded Suspension:** Restored `CalculateNativeWinOcclusion`, added a Win32 `GetForegroundWindow()` + `DWMWA_EXTENDED_FRAME_BOUNDS` 3-tier memory state machine (`Normal → LowUnfocused → TrySuspend`), and suppressed non-essential emits while suspended — dropping occluded RAM from `176.38 MB` → **`3.51 MB` Priv WS** (`0.00%` GPU).
+- **Zero-Leak MiniPlayer & Leaner Rust Host:** Pooled lazily-created `MiniPlayer` (hidden & suspended on close, eliminating the 50× toggle leak: **`+0.15 MB` flat** across `#20→#50`), added lazy off-RT-thread `PartitionedReverb`, 64 KiB `BufferedFileSource` (`< 500 µs` seeks), `8 MiB` SQLite mmap + `shrink_memory()`, and tighter source/HTTP caches.
+- **Faster Cold Startup:** **`372.5 ms` p50** (`14 ms` engine boot — **2.54× faster** than Electron v2.1.0). See [`docs/ram-optimization-v221.md`](docs/ram-optimization-v221.md) for full before/after forensics.
 
----
+### Critical P0 Bug Fixes
+- **Library Playlist Crash Fixed:** Moved `symphonia` probing, decoder init, and initial seek onto the dedicated `"spotibai-decode"` OS thread (`spawn_decoder_async`), eliminating the Tokio `block_on`-inside-runtime panic when playing uncached remote playlist tracks. Added atomic HTTP Range cancellation, zero-byte/corrupt disk-cache purge & live retry, blank URI filtering, and `Track` serde hardening.
+- **Autoplay Fixed (Visible & Minimized/Suspended):** Fixed the `RelatedTracksRequest` serde mismatch (`track` with legacy `seedTrack` alias), added `WEB_REMIX` (`RDAMVM`) fallback and progressive recent-history relaxation so autoplay never dead-ends, latched Deck A EOF once (`ended_latched`) with a frontend in-flight advance lock, wired `player:sync` UI↔Rust state sync, and implemented autonomous Rust autoplay while WebView2 is `TrySuspend()`ed.
 
-## [2.0.5-android / PC] - 2026-12-16
-
-### CPU Optimization Pass (full)
-- **Efficiency Mode (Off / On / Automatic)** in Settings → Appearance. Automatic turns on while the laptop runs on battery (Electron `powerMonitor` on PC, Battery API where available on Android) and turns off when plugged in. Active mode replaces blur with solid tinted surfaces, turns off the ambient mesh, shows a static wave, pauses infinite animations and reduces motion.
-- **Shared animation scheduler:** one `requestAnimationFrame` loop for all continuous animations; stops when nothing is animating or the window is hidden.
-- **EQ bypass:** the 15-band filter chain is bypassed when every band is flat and restored when any band changes.
-- **Battery IPC** in Electron main/preload; new `efficiencyMode` preference (default `off`).
-- Added `npm run cpu-bench` (Playwright + `app.getAppMetrics()`, 10 scenarios, per-process average/p95/peak) and updated `PROGRESS.md`.
-- **Palette extraction moved to a Web Worker** (image decode + k-means off the UI thread, with a main-thread fallback).
-- **Long lists virtualized** (search results, local files, Liked Songs, cached songs, artist tracks, queue history) with a new `VirtualList` component.
-- **Smooth-scroll hooks** (EQ rulers, home carousels) now run on the shared animation scheduler instead of private rAF loops.
+### New Feature — Native Rust Discord Rich Presence
+- **Direct Windows Named-Pipe IPC (`\\.\pipe\discord-ipc-0..9`):** Implemented natively in Rust (`< 1 MB` RAM, `0.0%` idle CPU, zero extra crates), staying live when minimized/suspended and clearing immediately on app exit.
+- **Works Out of the Box:** Enabled by default using Spotibai's built-in Discord Application ID (`1579796534587957282`; optionally overridable in Settings or via `SPOTIBAI_DISCORD_CLIENT_ID`). Supports **`Listening to Spotibai`** (live speed-scaled progress bar) and **`Playing Spotibai`**, crisp album art + Spotibai corner badges, optional source link button, and a **Settings → Integrations → Discord Rich Presence** glass card with a real-time Activity Preview.
 
 ---
 
-## [2.0.4-android / PC] - 2026-12-16
+## [2.2.0] - 2026-12-25
 
-### CPU Optimization (PC + Android)
-- **Seek once on release:** the Now Playing seek bar now only moves the visual handle while dragging and makes one audio seek when released. Keyboard/wheel changes combine into one seek after 150 ms. This removes the CPU spike from dragging through the song.
-- **Water wave capped at 30 FPS** and paused when scrolled out of view.
-- **Idle AudioContext suspend:** the Web Audio context suspends after 30 s of pause/stop and resumes on play.
-- See `PROGRESS.md` for findings, remaining items and the profiling that still needs a packaged Windows run.
+### Tauri v2 + 100% Native Rust Migration
+- **Zero Electron / Zero Node.js Runtime:** Migrated the entire backend, SQLite layer, multi-source audio engine, Windows platform integration, and real-time audio/DSP engine to **Tauri v2 + 100% native Rust** (`434` npm packages removed — eliminating Electron, Node.js, Fastify, Socket.IO, `better-sqlite3`, Web Audio API, and loopback HTTP audio proxying).
+- **100% Visual & Database Parity:** Preserved the exact Spotibai v2.1.0 React 19 / Tailwind CSS v4 / Framer Motion UI pixel-for-pixel (only the 4 transport/engine boundary adapters were swapped) and maintained drop-in SQLite compatibility across all 15 tables and reversible migrations (`001`–`003`).
+- **Native 48 kHz Dual-Deck WASAPI Audio & Zero-Alloc SIMD DSP (`spotibai-audio`):** `symphonia` decoding, gapless/equal-power crossfade dual-deck playback, lock-free SPSC ring buffers (`0` heap allocations verified on the real-time audio callback), SoA **AVX2+FMA / SSE4.2 15-band EQ** (`11.59 µs` per 10 ms frame), Hermite pitch/speed FX, partitioned FFT room reverb, LUFS loudness normalization, `-1 dBTP` soft-knee limiter, and live WASAPI device recovery.
+- **Native Multi-Source Engine & Win32 Platform Layer (`spotibai-sources`, `spotibai-platform-win`):** Native Rust InnerTube (YouTube / YT Music), SoundCloud v2 + parallel HLS fMP4 assembler, Spotify mirroring, optional `yt-dlp.exe` failover with **Win32 Job Object** zero-zombie cleanup, native Windows SMTC (`windows-rs`), Win32 DWM Acrylic/Mica, PowerController, Tray, Global Hotkeys, and automatic zero-trace **Portable Mode** detection (`Spotibai-Portable-2.2.0.exe` or adjacent `portable.txt` / `.portable` marker).
 
----
+### CPU, GPU/VRAM & RAM Optimizations (Verified vs v2.1.0)
+- **WebView2 Suspension (`ICoreWebView2_3::TrySuspend`):** Minimized/hidden windows suspend WebView2 cleanly (0% GPU) while native Rust playback, crossfade, SMTC, global hotkeys, and tray controls keep running seamlessly.
+- **`spotibai://` Custom Asset Protocol & SIMD Image Baking:** Replaced base64 IPC image payloads and offscreen `<canvas>` spikes with streaming `spotibai://` URLs and native Rust `fast_image_resize` WebP pre-baking.
+- **Measured Improvements vs Electron v2.1.0:**
+  - **Cold Startup:** **`434.5 ms` p50** vs `947.4 ms` (**2.18× faster**; engine boot **`17.0 ms`** vs `74.5 ms`)
+  - **Idle RAM (Minimized, Private WS):** **`52.39 MB`** vs `177.6 MB` (**3.39× smaller**; Rust host **`0.76 MB`** suspended / **`6.16 MB`** visible)
+  - **Idle CPU:** **`0.01%`** minimized / **`0.03%`** visible vs `0.10%` (**10× lower**)
+  - **Windows Package Size:** **`7.38 MB`** NSIS installer vs `144.78 MB` (**19.6× smaller**) / **`21.42 MB`** portable `.exe` vs `132.15 MB` (**6.17× smaller**)
+  - **Stress Test:** 1,000 cycles with **`0`** leaked handles, DOM nodes, or `yt-dlp.exe` processes
 
-## [2.0.3-android] - 2026-12-16
-
-### Android Feature Parity
-- **Local music on Android:** added the system folder picker (`Local PC` / `Local Files` tab → **Choose Folder**). The app scans the chosen folder for MP3, FLAC, WAV and OGG files, reads title/artist/album/duration, and streams them through the loopback proxy with range seeking.
-- **Quick Jump:** added a search button in the mobile header that opens the same command palette as desktop `Ctrl+K`.
-- **Volume control:** added a volume slider and mute button to the mobile Now Playing screen.
-- **Custom backgrounds:** background image upload now works on Android (file picker, image validation, downscale, local storage) instead of showing a desktop-only message.
-- Desktop-only items (global keyboard hotkeys, tray/mini-player window, LAN remote server, opening the cache folder) stay hidden on Android.
-
----
-
-## [2.0.2-android] - 2026-12-15
-
-### Android Fixes
-- Added an **EQ** button on the mobile Now Playing screen. It opens the same 15-band equalizer, audiophile presets, Speed & FX controls, and DSP presets as the desktop player, in a phone-sized sheet.
+### Stability & Visual Polish Fixes
+- Eliminated white window flashes on StartupSplash, Main, and MiniPlayer via hidden creation, synchronous pre-paint theming, and the `app_surface_ready` painted-frame reveal handshake.
+- Resolved profile-selection crashes by binding the Tokio runtime handle across async Tauri commands and `SourceService` background tasks.
+- Restored local profile avatar loading (`avatar_path`) and fixed `QUNS_BUSY` falsely activating Efficiency Mode and pausing dynamic animations.
 
 ---
 
-## [2.0.1-android] - 2026-12-15
+## [2.1.0] - 2026-12-22
 
-### Android Release
-- Added the **SpotiMobai for Android** APK (`SpotiMobai-2.0.1-android.apk`): Capacitor WebView shell, in-WebView mobile engine, native loopback audio proxy, foreground playback notification, and mobile UI shell.
-- Enabled release APK signing with the local debug key so the APK installs as an update over the debug build.
+### New & Improved
+- **Multi-User Profiles:** `"Who's listening?"` profile picker, top-left Quick Switcher, and isolated libraries, playlists, stats, themes, EQ, and recommendations per profile.
+- **CPU, GPU & VRAM Optimizations + Efficiency Mode:** Added **Efficiency Mode** (`Off / Automatic / On`) in tray & Settings, 0% idle/background GPU usage, pre-baked backgrounds & 2× texture tiles, 30 FPS water wave, virtualized track lists, and zero-thrash hover scrubbing.
+- **Gaming & Alt-Tab Smoothness Fixes:** Removed background PowerShell/C# probes on window blur, deferred Win32 Acrylic material transitions on Alt-Tab to eliminate freezes, and throttled background cache downloads while unfocused to prevent in-game lag spikes.
 
 ---
 

@@ -1,15 +1,26 @@
 import type {
   AudioEngineStatus,
+  CloudAccountStatus,
+  CloudAuthLinkMode,
+  CloudSyncOptions,
+  CreateProfileRequest,
+  CustomBackgroundMediaKind,
   DesktopPreferences,
+  DiscordRpcStatus,
+  EfficiencyMode,
+  ExtractedPalette,
   HotkeysConfig,
+  Profile,
   SearchFilterSource,
   SearchResult,
   SearchSource,
   ThemeMode,
   Track,
+  UpdateProfileRequest,
   YtDlpCheckUpdateResponse,
   YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
+import type { PastelAccentTheme } from '@/lib/colorExtractor';
 
 export type TrayAction = 'toggle' | 'next' | 'previous';
 
@@ -117,16 +128,23 @@ export interface HotkeyRegisterResult {
   failed: string[];
 }
 
-export interface LiveBgLibraryItem {
-  id: string;
-  label: string;
-  subtitle?: string;
-  fileName: string;
-  dataUrl: string;
-  mediaType: 'image' | 'video';
-  mimeType: string;
-  sizeBytes?: number;
-  animated?: boolean;
+export type EfficiencyReason =
+  | 'manual'
+  | 'battery'
+  | 'power-saver'
+  | 'fullscreen-game'
+  | 'unfocused'
+  | 'inactive';
+
+export interface EfficiencyRuntimeState {
+  mode: EfficiencyMode;
+  active: boolean;
+  reason: EfficiencyReason;
+  onBattery: boolean;
+  powerSaver: boolean;
+  fullscreenGame: boolean;
+  windowFocused: boolean;
+  windowVisible: boolean;
 }
 
 export interface ReZeroElectronApi {
@@ -135,20 +153,55 @@ export interface ReZeroElectronApi {
     toggleMaximize: () => Promise<boolean>;
     close: () => Promise<void>;
     isMaximized: () => Promise<boolean>;
-    startDragging?: () => Promise<void>;
     onMaximizedChange: (cb: (isMaximized: boolean) => void) => () => void;
     setMiniMode: (enabled: boolean) => Promise<boolean>;
     isMiniMode: () => Promise<boolean>;
     onMiniModeChange: (cb: (isMini: boolean) => void) => () => void;
     onVisibilityChange: (cb: (visible: boolean) => void) => () => void;
     onPowerStateChange?: (cb: (lowPower: boolean) => void) => () => void;
-    getBatteryState?: () => Promise<boolean>;
-    onBatteryStateChange?: (cb: (onBattery: boolean) => void) => () => void;
     onBeforeQuit?: (cb: () => void) => () => void;
   };
   preferences: {
     get: () => Promise<DesktopPreferences>;
     set: (patch: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
+  };
+  efficiency?: {
+    getState: () => Promise<EfficiencyRuntimeState>;
+    setMode: (mode: EfficiencyMode) => Promise<EfficiencyRuntimeState>;
+    onStateChange: (cb: (state: EfficiencyRuntimeState) => void) => () => void;
+  };
+  profiles?: {
+    list: () => Promise<{ profiles: Profile[]; activeProfileId: string }>;
+    pickAvatar: () => Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      error?: string;
+      dataUrl?: string;
+    }>;
+    create: (
+      input: CreateProfileRequest,
+    ) => Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }>;
+    update: (
+      id: string,
+      patch: UpdateProfileRequest,
+    ) => Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }>;
+    delete: (
+      id: string,
+    ) => Promise<{
+      deleted: boolean;
+      deletedWasActive: boolean;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    switch: (
+      targetId: string,
+    ) => Promise<{
+      profile: Profile | null;
+      profiles: Profile[];
+      activeProfileId: string;
+      preferences: DesktopPreferences;
+    }>;
   };
   theme?: {
     setNative: (theme: ThemeMode) => Promise<string>;
@@ -160,23 +213,64 @@ export interface ReZeroElectronApi {
       error?: string;
       fileName?: string;
       dataUrl?: string;
-      mediaType?: 'image' | 'video';
-      mimeType?: string;
-      sizeBytes?: number;
-      animated?: boolean;
+      mediaUrl?: string;
+      mediaKind?: CustomBackgroundMediaKind;
+      posterFileName?: string | null;
+      posterUrl?: string | null;
+      bakedPosterUrl?: string | null;
+      extractedPalette?: ExtractedPalette | null;
       width?: number;
       height?: number;
     }>;
     readDataUrl: (fileName: string) => Promise<string | null>;
+    savePosterAndPalette?: (
+      baseFileName: string,
+      posterDataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<{
+      ok: boolean;
+      error?: string;
+      posterFileName?: string | null;
+      posterUrl?: string | null;
+      bakedPosterUrl?: string | null;
+      extractedPalette?: ExtractedPalette | null;
+    }>;
+    saveBaked?: (
+      baseFileName: string,
+      dataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<{ ok: boolean; fileName: string | null }>;
+    readBakedDataUrl?: (
+      baseFileName: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<string | null>;
     getActiveMeta?: () => Promise<{
       active: boolean;
       fileName?: string;
       dataUrl?: string;
-      mediaType?: 'image' | 'video';
+      mediaKind?: CustomBackgroundMediaKind;
       mimeType?: string;
       animated?: boolean;
     } | null>;
-    listLibrary?: () => Promise<LiveBgLibraryItem[]>;
+    listLibrary?: () => Promise<
+      Array<{
+        id: string;
+        label: string;
+        subtitle?: string;
+        fileName: string;
+        dataUrl: string;
+        mediaKind: CustomBackgroundMediaKind;
+        mimeType: string;
+        sizeBytes?: number;
+        animated?: boolean;
+      }>
+    >;
     clear: () => Promise<boolean>;
   };
   backend: {
@@ -214,6 +308,60 @@ export interface ReZeroElectronApi {
     register: (config: HotkeysConfig, enabled: boolean) => Promise<HotkeyRegisterResult>;
     onAction: (cb: (action: HotkeyAction) => void) => () => void;
   };
+  discordRpc?: {
+    getStatus: () => Promise<DiscordRpcStatus>;
+    onStatusChange: (cb: (status: DiscordRpcStatus) => void) => () => void;
+  };
+  cloud?: {
+    getStatus: () => Promise<CloudAccountStatus>;
+    registerEmail: (
+      email: string,
+      password: string,
+      displayName: string,
+      linkMode?: CloudAuthLinkMode,
+    ) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    loginEmail: (
+      email: string,
+      password: string,
+      linkMode?: CloudAuthLinkMode,
+    ) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    loginGoogle: (linkMode?: CloudAuthLinkMode) => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    cancelOAuth: () => Promise<boolean>;
+    sendPasswordReset: (email: string) => Promise<boolean>;
+    sendVerification: () => Promise<boolean>;
+    logout: () => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    deleteAccount: () => Promise<{
+      status: CloudAccountStatus;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    syncNow: () => Promise<CloudAccountStatus>;
+    setSyncOptions: (options: CloudSyncOptions) => Promise<CloudAccountStatus>;
+    linkCurrentProfile: () => Promise<CloudAccountStatus>;
+    onStatusChange: (cb: (status: CloudAccountStatus) => void) => () => void;
+    onPulled: (cb: (kinds: string[]) => void) => () => void;
+  };
   pickMusicFolder: () => Promise<string | null>;
   getDefaultMusicDir: () => Promise<string>;
   openExternal: (url: string) => Promise<boolean>;
@@ -221,6 +369,7 @@ export interface ReZeroElectronApi {
   updateTrayState: (state: TrayStatePayload) => void;
   onTrayAction: (cb: (action: TrayAction) => void) => () => void;
   fetchImageDataUrl: (url: string) => Promise<string | null>;
+  extractPastelTheme?: (url: string) => Promise<PastelAccentTheme | null>;
   isStressMode?: boolean;
 }
 

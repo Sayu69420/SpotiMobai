@@ -28,7 +28,7 @@ import { ArtworkImage } from '@/components/ArtworkImage';
 import { getSourceBadgeClass, SourceBrandMark, SpotifyMark } from '@/components/BrandIcons';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
-import { VirtualList } from '@/components/VirtualList';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { apiClient } from '@/lib/apiClient';
 import { formatFileSize, formatTime } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
@@ -49,6 +49,10 @@ const SOURCE_CHIPS: Array<{ id: SearchTabSource; label: string }> = [
 const CLIENT_CACHE_TTL_MS = 20 * 60 * 1000;
 const CLIENT_CACHE_MAX = 100;
 const clientSearchCache = new Map<string, { result: SearchResult; expiresAt: number }>();
+
+export function clearClientSearchCache(): void {
+  clientSearchCache.clear();
+}
 
 function getClientCachedSearch(key: string): SearchResult | null {
   const entry = clientSearchCache.get(key);
@@ -184,12 +188,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   const spotifyConfigured = useConnectionStore(
     (s) => Boolean(s.bridgeSettings?.spotifyConfigured),
   );
-  const updateBridgeSettings = useConnectionStore((s) => s.updateBridgeSettings);
   const pushRoute = useUiStore((s) => s.pushRoute);
 
   const history = useLibraryStore((s) => s.history);
   const favorites = useLibraryStore((s) => s.favorites);
-  const cachedTracks = useLibraryStore((s) => s.cachedTracks);
   const localFiles = useLibraryStore((s) => s.localFiles);
   const localMusicDir = useLibraryStore((s) => s.localMusicDir);
   const loadingLocal = useLibraryStore((s) => s.loadingLocal);
@@ -242,7 +244,6 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
       }
     };
 
-    for (const entry of cachedTracks) pushIfMatch(entry);
     for (const fav of favorites) pushIfMatch(fav);
     if (source === 'all') {
       for (const file of localFiles) {
@@ -258,7 +259,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     for (const entry of history) pushIfMatch(entry);
 
     return matches;
-  }, [source, isDirectUrl, trimmedQuery, cachedTracks, favorites, localFiles, history]);
+  }, [source, isDirectUrl, trimmedQuery, favorites, localFiles, history]);
 
   const runRemoteSearch = (targetQuery: string, targetSource: SearchTabSource, urlMode: boolean) => {
     abortRef.current?.abort();
@@ -286,6 +287,9 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     setError(null);
     setImportedUrl(null);
     setResult((prev) => (prev && prev.source === effectiveSource ? prev : null));
+    if (!urlMode && targetQuery.trim().length >= 2) {
+      void apiClient.recordSearchHistory(targetQuery.trim(), targetSource).catch(() => undefined);
+    }
 
     // Progressive multi-source fan-out for "All" mode: YT Music renders immediately,
     // while SoundCloud & configured Spotify merge in progressively without blocking.
@@ -481,17 +485,6 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     );
   }, [result, instantLibraryMatches]);
 
-  const handleChooseLocalFolder = async () => {
-    if (!window.reZero?.pickMusicFolder) return;
-    const picked = await window.reZero.pickMusicFolder();
-    if (!picked) return;
-    const updated = await updateBridgeSettings({ musicDir: picked });
-    if (updated) {
-      await rescanLocalFiles();
-      await fetchLocalFiles();
-    }
-  };
-
   const handlePlayLocal = (file: LocalAudioFile, mode: 'now' | 'next' | 'end') => {
     void playTrack(localFileToTrack(file), mode);
   };
@@ -621,34 +614,22 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
             </div>
 
             {source === 'local' && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={rescanningLocal}
-                  onClick={() => void rescanLocalFiles()}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] disabled:opacity-50 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
-                >
-                  <RefreshCw size={13} className={rescanningLocal ? 'animate-spin' : ''} />
-                  Rescan Folder
-                </button>
-                {window.reZero?.pickMusicFolder && (
-                  <button
-                    type="button"
-                    onClick={() => void handleChooseLocalFolder()}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#111111] px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90 dark:bg-[#F5F5F7] dark:text-[#111111]"
-                  >
-                    <FolderOpen size={13} />
-                    Choose Folder
-                  </button>
-                )}
-              </div>
+              <button
+                type="button"
+                disabled={rescanningLocal}
+                onClick={() => void rescanLocalFiles()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] disabled:opacity-50 dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+              >
+                <RefreshCw size={13} className={rescanningLocal ? 'animate-spin' : ''} />
+                Rescan Folder
+              </button>
             )}
           </div>
         </div>
       </div>
 
       {/* Results Area */}
-      <div className="rz-search-results rz-scroll flex-1 overflow-y-auto px-8 py-5">
+      <div className="rz-scroll rz-search-results flex-1 overflow-y-auto px-8 py-5">
         <div className="mx-auto max-w-[1060px]">
           {source === 'local' ? (
             <div className="flex flex-col gap-3">
@@ -680,19 +661,20 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       : 'No local tracks match your filter'}
                   </p>
                   <p className="max-w-[360px] text-[12.5px] text-[#55555B] dark:text-[#A1A1AA]">
-                    Choose a folder with <code className="font-mono">.mp3</code>,{' '}
+                    Drop <code className="font-mono">.mp3</code>,{' '}
                     <code className="font-mono">.flac</code>,{' '}
                     <code className="font-mono">.wav</code>, or{' '}
-                    <code className="font-mono">.ogg</code> files and click Rescan.
+                    <code className="font-mono">.ogg</code> files into your music folder and click
+                    Rescan.
                   </p>
                 </div>
               ) : (
-                <VirtualList
-                  items={filteredLocalFiles}
-                  itemHeight={62}
-                  getKey={(file) => file.id}
-                  renderItem={(file, idx) => (
-                    <div className="group flex h-full items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-black/[0.035] dark:hover:bg-white/[0.05]">
+                <div className="flex flex-col gap-0.5">
+                  {filteredLocalFiles.map((file, idx) => (
+                    <div
+                      key={file.id}
+                      className="group flex items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+                    >
                       <span className="w-6 text-center text-[12px] font-medium tabular-nums text-[#55555B] dark:text-[#A1A1AA]">
                         {idx + 1}
                       </span>
@@ -700,6 +682,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       <button
                         type="button"
                         onClick={() => handlePlayLocal(file, 'now')}
+                        aria-label={`Play ${file.title} now`}
                         className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl"
                       >
                         <ArtworkImage
@@ -762,8 +745,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                         </span>
                       </div>
                     </div>
-                  )}
-                />
+                  ))}
+                </div>
               )}
             </div>
           ) : !trimmedQuery ? (
@@ -950,12 +933,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                   <div className="px-2.5 text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
                     From Your Library
                   </div>
-                  <div className="flex flex-col gap-0.5">
-                    {instantLibraryMatches.map((track, idx) => (
-                      <div
-                        key={`instant-${track.identifier}-${idx}`}
-                        onMouseEnter={() => prefetchTrack(track)}
-                      >
+                  <VirtualTrackList
+                    items={instantLibraryMatches}
+                    itemHeight={62}
+                    overscan={8}
+                    getKey={(track, idx) => `instant-${track.identifier}-${idx}`}
+                    renderItem={(track, idx) => (
+                      <div onMouseEnter={() => prefetchTrack(track)}>
                         <TrackRow
                           track={track}
                           index={idx}
@@ -963,8 +947,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                           onPlayNow={() => void playTrack(track, 'now')}
                         />
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  />
                 </div>
               )}
 
@@ -984,9 +968,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       </span>
                     </div>
                   )}
-                  <VirtualList
+                  <VirtualTrackList
                     items={dedupedRemoteTracks}
-                    itemHeight={58}
+                    itemHeight={62}
+                    overscan={8}
                     getKey={(track, idx) => `remote-${track.identifier}-${idx}`}
                     renderItem={(track, idx) => (
                       <div onMouseEnter={() => prefetchTrack(track)}>

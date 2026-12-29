@@ -1,17 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Compass,
-  Download,
   Flame,
   Heart,
   History,
   ListMusic,
-  Loader2,
   Play,
   Radio,
   RefreshCw,
@@ -40,11 +37,7 @@ import {
   resolveArtworkUrl,
 } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
-import {
-  findOfflineEntry,
-  isTrackDownloading,
-  useLibraryStore,
-} from '@/store/useLibraryStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 
@@ -204,11 +197,6 @@ interface TrackCardProps {
 const TrackCard: React.FC<TrackCardProps> = ({ track, badge, index = 0, onPlay, onHover }) => {
   const openTrackContextMenu = useUiStore((s) => s.openTrackContextMenu);
   const pushRoute = useUiStore((s) => s.pushRoute);
-  const pushToast = useUiStore((s) => s.pushToast);
-  const isDownloaded = useLibraryStore((s) => Boolean(findOfflineEntry(s.offlineById, track)));
-  const isDownloading = useLibraryStore((s) => isTrackDownloading(s.downloadingIds, track));
-  const downloadTrack = useLibraryStore((s) => s.downloadTrack);
-  const canDownload = track.source !== 'local' && !track.isStream;
   const displayTitle = sanitizeTrackTitle(track.title, track.author);
   const displayAuthor = sanitizeArtistName(track.author);
 
@@ -244,51 +232,9 @@ const TrackCard: React.FC<TrackCardProps> = ({ track, badge, index = 0, onPlay, 
         />
 
         {badge && (
-          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/72 px-2 py-0.5 text-[10.5px] font-semibold text-white">
             {badge}
           </span>
-        )}
-
-        {canDownload && (
-          <button
-            type="button"
-            disabled={isDownloading}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (isDownloaded) {
-                pushToast('info', 'Saved for offline — manage in Library → Offline');
-              } else {
-                void downloadTrack(track);
-              }
-            }}
-            title={
-              isDownloading
-                ? 'Downloading for offline…'
-                : isDownloaded
-                  ? 'Saved for offline'
-                  : 'Download for offline'
-            }
-            aria-label={
-              isDownloading
-                ? 'Downloading for offline'
-                : isDownloaded
-                  ? 'Saved for offline'
-                  : 'Download for offline'
-            }
-            className={`absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-md transition ${
-              isDownloading || isDownloaded
-                ? 'bg-emerald-500/85 text-white shadow-sm'
-                : 'bg-black/55 text-white/95 active:scale-90'
-            }`}
-          >
-            {isDownloading ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : isDownloaded ? (
-              <CheckCircle2 size={14} />
-            ) : (
-              <Download size={13} />
-            )}
-          </button>
         )}
 
         {/* Spring-feel Play overlay */}
@@ -384,7 +330,6 @@ export const HomeView: React.FC = () => {
 
   const history = useLibraryStore((s) => s.history);
   const favorites = useLibraryStore((s) => s.favorites);
-  const cachedTracks = useLibraryStore((s) => s.cachedTracks);
   const playlists = useLibraryStore((s) => s.playlists);
   const stats = useLibraryStore((s) => s.stats);
   const discovery = useLibraryStore((s) => s.discovery);
@@ -457,11 +402,10 @@ export const HomeView: React.FC = () => {
     favorites.length === 0 &&
     playlists.length === 0 &&
     (!stats || stats.topTracks.length === 0) &&
-    (!dailyMix || dailyMix.tracks.length === 0) &&
-    cachedTracks.length === 0;
+    (!dailyMix || dailyMix.tracks.length === 0);
 
   return (
-    <div className="rz-home-scroll rz-scroll h-full overflow-y-auto px-8 py-7">
+    <div className="rz-scroll rz-home-scroll h-full overflow-y-auto px-8 py-7">
       <div className="rz-home-inner mx-auto flex max-w-[1280px] flex-col gap-9 pb-10">
         {/* Offline / Auth notice banner when local bridge isn't connected */}
         {status === 'unauthorized' && (
@@ -483,26 +427,6 @@ export const HomeView: React.FC = () => {
               Open Settings
             </button>
           </div>
-        )}
-
-        {/* Offline Downloads Quick Carousel */}
-        {cachedTracks.length > 0 && (
-          <CarouselSection
-            title="Offline Downloads"
-            subtitle="Saved on your device • Ready without internet"
-            icon={<Download size={16} />}
-            actionLabel="See All"
-            onAction={() => pushRoute({ view: 'library', tab: 'cached', playlistId: null })}
-          >
-            {cachedTracks.slice(0, 12).map((track, idx) => (
-              <TrackCard
-                key={`offline-${track.cacheKey}`}
-                track={track}
-                index={idx}
-                onPlay={() => void playTrack(track, 'now')}
-              />
-            ))}
-          </CarouselSection>
         )}
 
         {/* DISCOVERY 1: Daily Mix Featured Glass Hero Card + Carousel */}
@@ -745,7 +669,10 @@ export const HomeView: React.FC = () => {
 
         {/* Helpful quick-start cards on totally empty fresh setup */}
         {isEmptyEverything && status === 'connected' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <div
+            className="grid grid-cols-1 md:grid-cols-3 gap-3.5"
+            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }}
+          >
             <button
               type="button"
               onClick={() => pushRoute({ view: 'search' })}

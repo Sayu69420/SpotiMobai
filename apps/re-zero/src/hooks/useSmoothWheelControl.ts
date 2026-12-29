@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { animationScheduler } from '@/lib/animationScheduler';
 import {
   mapWheelInputDelta,
   snapToStep,
   stepSpringWheel,
 } from '@/lib/smoothWheel';
-import { animationScheduler } from '@/lib/animationScheduler';
 
 export interface SmoothWheelControlOptions {
   value: number;
@@ -19,10 +19,10 @@ export interface SmoothWheelControlOptions {
 
 /**
  * Provides buttery 60/120 FPS spring-inertia wheel/drag interaction for audio rulers and knobs:
- * - Visual `displayValue` glides continuously via the shared animation scheduler.
+ * - Visual `displayValue` glides continuously via requestAnimationFrame.
  * - Audio parameter commits (`onCommit`) are throttled (~20 Hz) during motion with a
  *   guaranteed final snapped commit on settle, preventing Web Audio flooding or clicks.
- * - Automatically unsubscribes from the shared loop on settle, unmount, or hidden document.
+ * - Automatically cancels its rAF loop on settle, unmount, or hidden document.
  */
 export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
   const {
@@ -35,6 +35,7 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
     onCommit,
   } = options;
 
+  const taskId = `smooth-wheel:${useId()}`;
   const [displayValue, setDisplayValue] = useState<number>(value);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -43,16 +44,12 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
   const velocityRef = useRef<number>(0);
   const lastCommittedRef = useRef<number>(value);
   const lastCommitAtRef = useRef<number>(0);
-  const unsubscribeRef = useRef<(() => void) | null>(null);
   const onCommitRef = useRef(onCommit);
   onCommitRef.current = onCommit;
 
   const stopLoop = useCallback(() => {
-    if (unsubscribeRef.current) {
-      unsubscribeRef.current();
-      unsubscribeRef.current = null;
-    }
-  }, []);
+    animationScheduler.unregister(taskId);
+  }, [taskId]);
 
   const maybeCommit = useCallback(
     (candidate: number, force = false) => {
@@ -68,7 +65,6 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
   );
 
   const ensureLoop = useCallback(() => {
-    if (unsubscribeRef.current !== null) return;
     if (typeof document !== 'undefined' && document.hidden) {
       const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
       currentRef.current = snapped;
@@ -79,29 +75,33 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
       return;
     }
 
-    unsubscribeRef.current = animationScheduler.add((_now, dtMs) => {
-      const res = stepSpringWheel(currentRef.current, targetRef.current, velocityRef.current, dtMs, {
-        min,
-        max,
-        stiffness: 280,
-        damping: 31,
-      });
+    animationScheduler.register(taskId, {
+      allowInLowPower: true,
+      onFrame: (_now, dt) => {
+        const res = stepSpringWheel(currentRef.current, targetRef.current, velocityRef.current, dt, {
+          min,
+          max,
+          stiffness: 280,
+          damping: 31,
+        });
 
-      currentRef.current = res.value;
-      velocityRef.current = res.velocity;
-      setDisplayValue(res.value);
-      maybeCommit(res.value, res.settled);
+        currentRef.current = res.value;
+        velocityRef.current = res.velocity;
+        setDisplayValue(res.value);
+        maybeCommit(res.value, res.settled);
 
-      if (res.settled) {
-        stopLoop();
-        const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
-        targetRef.current = snapped;
-        currentRef.current = snapped;
-        setDisplayValue(snapped);
-        maybeCommit(snapped, true);
-      }
+        if (res.settled) {
+          const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
+          targetRef.current = snapped;
+          currentRef.current = snapped;
+          setDisplayValue(snapped);
+          maybeCommit(snapped, true);
+          return false;
+        }
+        return true;
+      },
     });
-  }, [min, max, step, defaultValue, maybeCommit, stopLoop]);
+  }, [taskId, min, max, step, defaultValue, maybeCommit]);
 
   // Sync external value changes (e.g., preset pills, Reset, keyboard, -/+ buttons)
   useEffect(() => {
@@ -112,7 +112,7 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
     }
   }, [value, ensureLoop]);
 
-  // Stop the glide cleanly on unmount or tab hide
+  // Cancel rAF loop cleanly on unmount or tab hide
   useEffect(() => {
     const onVis = () => {
       if (document.hidden) {

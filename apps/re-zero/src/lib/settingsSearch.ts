@@ -3,7 +3,10 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'appearance'
   | 'desktop'
+  | 'performance'
+  | 'account'
   | 'sources'
+  | 'discord'
   | 'remote'
   | 'cache'
   | 'diagnostics'
@@ -74,7 +77,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         id: 'appearance',
         group: 'interface',
         title: 'Appearance',
-        subtitle: 'Theme presets, live video backgrounds, frosted acrylic glass, and dynamic tint.',
+        subtitle: 'Theme presets, frosted acrylic glass, and dynamic album-art tint.',
         keywords: [
           'theme',
           'light',
@@ -87,15 +90,11 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'tint',
           'ambient',
           'performance mode',
-          'live',
-          'live bg',
           'live background',
-          'video',
+          'video background',
           'mp4',
-          'webm',
           'gif',
-          'wallpaper',
-          'background',
+          'animated wallpaper',
         ],
       },
       {
@@ -116,6 +115,32 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'music folder',
           'local files',
           'rescan',
+          'profile',
+          'profiles',
+          'picker',
+          'startup',
+          'multi-user',
+          'who is listening',
+        ],
+      },
+      {
+        id: 'performance',
+        group: 'interface',
+        title: 'Performance',
+        subtitle: 'Efficiency Mode, gaming FPS protection, and GPU/CPU budget.',
+        keywords: [
+          'efficiency',
+          'efficiency mode',
+          'performance',
+          'performance mode',
+          'battery',
+          'power saver',
+          'gpu',
+          'cpu',
+          'fps',
+          'low power',
+          'fullscreen',
+          'valorant',
         ],
       },
     ],
@@ -124,6 +149,24 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     id: 'integrations',
     label: 'Integrations',
     items: [
+      {
+        id: 'account',
+        group: 'integrations',
+        title: 'Account & Cloud Sync',
+        subtitle: 'Optional Firebase account to sync playlists, favorites, stats, and settings.',
+        keywords: [
+          'account',
+          'login',
+          'sign in',
+          'register',
+          'firebase',
+          'cloud',
+          'sync',
+          'backup',
+          'google',
+          'profile',
+        ],
+      },
       {
         id: 'sources',
         group: 'integrations',
@@ -144,6 +187,22 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'audio engine',
           'update',
           'fallback',
+        ],
+      },
+      {
+        id: 'discord',
+        group: 'integrations',
+        title: 'Discord Rich Presence',
+        subtitle: 'Show your live song, album art, and progress bar on Discord.',
+        keywords: [
+          'discord',
+          'rich presence',
+          'rpc',
+          'status',
+          'listening',
+          'playing',
+          'activity',
+          'profile',
         ],
       },
       {
@@ -205,17 +264,14 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'pipeline',
           'errors',
           'codec',
-          'rust',
-          'native',
-          'spotimobai-core',
         ],
       },
       {
         id: 'about',
         group: 'application',
         title: 'About',
-        subtitle: 'SpotiMobai desktop client and in-process audio engine details.',
-        keywords: ['about', 'version', 'SpotiMobai', 'kaijin', 'electron', 'youtubei', 'yt-dlp'],
+        subtitle: 'Spotibai desktop client and in-process audio engine details.',
+        keywords: ['about', 'version', 'spotibai', 'kaijin', 'electron', 'youtubei', 'yt-dlp'],
       },
     ],
   },

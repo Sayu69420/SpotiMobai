@@ -32,6 +32,21 @@ describe('filterSettingsNav', () => {
     const historyIds = filterSettingsNav('clear history').flatMap((g) => g.items.map((i) => i.id));
     assert.ok(historyIds.includes('playback'));
     assert.ok(historyIds.includes('cache'));
+
+    for (const kw of ['discord', 'rich presence', 'rpc', 'status']) {
+      const matches = filterSettingsNav(kw).flatMap((g) => g.items.map((i) => i.id));
+      assert.ok(matches.includes('discord'), `expected "${kw}" to match discord section`);
+    }
+
+    for (const kw of ['account', 'login', 'register', 'firebase', 'cloud', 'sync', 'backup']) {
+      const matches = filterSettingsNav(kw).flatMap((g) => g.items.map((i) => i.id));
+      assert.ok(matches.includes('account'), `expected "${kw}" to match account section`);
+    }
+
+    for (const kw of ['live background', 'video background', 'mp4', 'gif', 'animated wallpaper']) {
+      const matches = filterSettingsNav(kw).flatMap((g) => g.items.map((i) => i.id));
+      assert.ok(matches.includes('appearance'), `expected "${kw}" to match appearance section`);
+    }
   });
 
   it('returns empty array for unmatched queries', () => {

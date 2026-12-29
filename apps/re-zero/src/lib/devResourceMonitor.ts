@@ -14,8 +14,8 @@ export interface ResourceTelemetrySnapshot {
 
 declare global {
   interface Window {
-    __SpotiMobaiTelemetry?: () => ResourceTelemetrySnapshot;
-    __SpotiMobai_STRESS_MODE__?: boolean;
+    __spotibaiTelemetry?: () => ResourceTelemetrySnapshot;
+    __SPOTIBAI_STRESS_MODE__?: boolean;
   }
 }
 
@@ -38,7 +38,7 @@ export function isResourceMonitorEnabled(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean(
     import.meta.env.DEV ||
-      window.__SpotiMobai_STRESS_MODE__ ||
+      window.__SPOTIBAI_STRESS_MODE__ ||
       window.reZero?.isStressMode,
   );
 }
@@ -189,5 +189,5 @@ export function installDevResourceMonitor(): void {
     };
   }
 
-  window.__SpotiMobaiTelemetry = getResourceTelemetry;
+  window.__spotibaiTelemetry = getResourceTelemetry;
 }
