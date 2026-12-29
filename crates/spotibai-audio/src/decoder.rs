@@ -104,6 +104,7 @@ fn spawn_decode_thread_inner(
     start_position_ms: u64,
     mut producer: Producer<f32>,
     control: Arc<DecodeControl>,
+    probe_done: Option<Arc<AtomicBool>>,
     on_ready: Box<dyn FnOnce(AudioResult<DecodedStreamInfo>) + Send>,
 ) -> AudioResult<JoinHandle<()>> {
     let ctrl_clone = control;
@@ -193,6 +194,10 @@ fn spawn_decode_thread_inner(
             ctrl_clone
                 .decoded_frames
                 .store((start_position_ms * CANONICAL_SAMPLE_RATE as u64) / 1000, Ordering::Relaxed);
+
+            if let Some(ref flag) = probe_done {
+                flag.store(true, Ordering::Release);
+            }
 
             on_ready(Ok(DecodedStreamInfo {
                 duration_ms,
@@ -341,13 +346,14 @@ fn spawn_decode_thread_inner(
 
 /// Async-safe decoder launcher: spawns the dedicated `"spotibai-decode"` OS thread FIRST so
 /// `symphonia` probing, codec init, and initial seek never execute `block_on` on a Tokio worker.
-pub async fn spawn_decoder_async(
+pub async fn spawn_decoder_async_with_probe_flag(
     source: Box<dyn MediaSource>,
     mime_hint: Option<String>,
     ext_hint: Option<String>,
     start_position_ms: u64,
     producer: Producer<f32>,
     cancel: Arc<AtomicBool>,
+    probe_done: Option<Arc<AtomicBool>>,
 ) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo)> {
     let control = Arc::new(DecodeControl::new_with_cancel(cancel));
     let (tx, rx) = tokio::sync::oneshot::channel::<AudioResult<DecodedStreamInfo>>();
@@ -358,6 +364,7 @@ pub async fn spawn_decoder_async(
         start_position_ms,
         producer,
         control.clone(),
+        probe_done,
         Box::new(move |res| {
             let _ = tx.send(res);
         }),
@@ -384,6 +391,27 @@ pub async fn spawn_decoder_async(
     }
 }
 
+/// Async-safe decoder launcher without a mid-stream probe-done flag.
+pub async fn spawn_decoder_async(
+    source: Box<dyn MediaSource>,
+    mime_hint: Option<String>,
+    ext_hint: Option<String>,
+    start_position_ms: u64,
+    producer: Producer<f32>,
+    cancel: Arc<AtomicBool>,
+) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo)> {
+    spawn_decoder_async_with_probe_flag(
+        source,
+        mime_hint,
+        ext_hint,
+        start_position_ms,
+        producer,
+        cancel,
+        None,
+    )
+    .await
+}
+
 /// Spawns a dedicated background decode thread writing 48 kHz interleaved stereo `f32`
 /// into the wait-free SPSC `rtrb::Producer<f32>`.
 /// All probing runs on the spawned OS thread, never on the caller's thread.
@@ -403,6 +431,7 @@ pub fn spawn_decoder(
         start_position_ms,
         producer,
         control.clone(),
+        None,
         Box::new(move |res| {
             let _ = tx.send(res);
         }),

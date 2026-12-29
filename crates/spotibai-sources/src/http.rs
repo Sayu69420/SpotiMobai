@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use reqwest::Client;
@@ -21,4 +22,52 @@ pub fn build_ipv4_http_client(timeout: Duration) -> Client {
         .user_agent(CHROME_UA)
         .build()
         .unwrap_or_else(|_| Client::new())
+}
+
+/// Issues a lightweight 1-byte HTTP Range probe (at EOF when `content_length > 1`)
+/// to detect both immediate HTTP 403/410/404 and YouTube's 1-MiB A/B cap (`fexp=52227522`)
+/// before handing the URL to Symphonia or caching it.
+///
+/// Transport errors and non-403/404/410 responses return `Ok(())` so transient network
+/// issues aren't misdiagnosed as poisoned `visitor_data`.
+pub async fn probe_stream_range_access(
+    http: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+    content_length: Option<u64>,
+) -> Result<(), u16> {
+    let offset = content_length
+        .filter(|&len| len > 1)
+        .map(|len| len - 1)
+        .unwrap_or(0);
+    let mut req = http
+        .get(url)
+        .timeout(Duration::from_secs(3))
+        .header("Range", format!("bytes={offset}-{offset}"));
+    for (k, v) in headers {
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "range" | "host" | "content-length" | "accept-encoding"
+        ) {
+            continue;
+        }
+        req = req.header(k, v);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if matches!(status, 200 | 206 | 416) {
+                if status == 206 && resp.content_length().is_some_and(|l| l <= 64) {
+                    let _ = resp.bytes().await;
+                }
+                Ok(())
+            } else if matches!(status, 403 | 410 | 404) {
+                Err(status)
+            } else {
+                Ok(())
+            }
+        }
+        Err(_) => Ok(()),
+    }
 }

@@ -506,6 +506,17 @@ impl SourceService {
         g.pop(&format!("{track_identifier}::aac"));
     }
 
+    pub fn invalidate_for_retry(&self, track: &Track) {
+        self.invalidate_stream(&track.identifier);
+        if matches!(
+            track.source,
+            SearchSource::Youtube | SearchSource::Ytmusic | SearchSource::Spotify
+        ) || YoutubeProvider::extract_video_id(&track.identifier).is_some()
+        {
+            self.youtube.invalidate_visitor_data();
+        }
+    }
+
     /// Batch prefetch without cancelling sibling tracks (fixes v2.1.0 `preResolveAbort` bug!).
     pub fn prefetch_tracks(&self, tracks: Vec<Track>) -> usize {
         let filtered: Vec<Track> = tracks

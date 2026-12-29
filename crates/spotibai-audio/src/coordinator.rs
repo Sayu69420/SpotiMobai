@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, RwLock};
 use rtrb::{Consumer, RingBuffer};
 use tokio::runtime::Handle;
-use tracing::info;
+use tracing::{info, warn};
 use spotibai_core::{
     compute_equal_power_gains, compute_loudness_gain, semitones_to_speed,
     AudioFilterPreset, AudioStreamMeta, AudioTelemetryFrame, ListeningTracker, LoudnessMode,
@@ -12,15 +12,29 @@ use spotibai_core::{
     SpeedFxPrefs, Track, EQ_BAND_COUNT,
 };
 use spotibai_db::{Database, HistoryRepo, SessionRepo};
-use spotibai_sources::{AudioPrefer, SourceService};
-use crate::decoder::{spawn_decoder_async, DeckDecoderHandle, DECK_RING_SAMPLES};
+use spotibai_sources::{AudioPrefer, ResolvedAudioStream, SourceError, SourceService};
+use crate::decoder::{spawn_decoder_async_with_probe_flag, DeckDecoderHandle, DecodedStreamInfo, DECK_RING_SAMPLES};
 use crate::dsp::{DspChain, PartitionedReverb, ReverbEngine, CANONICAL_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
-use crate::source_reader::{ArcBytesSource, BufferedFileSource, HttpRangeSource, OwnedTempFileSource};
+use crate::source_reader::{
+    ArcBytesSource, BufferedFileSource, HttpRangeSource, OwnedTempFileSource, StreamRefreshFn,
+};
 use crate::wasapi::{enumerate_output_devices, start_wasapi_render, AudioOutputDeviceInfo, WasapiOutputHandle};
 
 const IDLE_SUSPEND_SECS: u64 = 30;
 const PREBUFFER_TRIGGER_MS: u64 = 15_000;
+
+struct OpenedMediaSource {
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    mime_hint: Option<String>,
+    ext_hint: Option<String>,
+    loudness_db: Option<f64>,
+    codec_label: String,
+    from_disk_cache: bool,
+    used_yt_dlp: bool,
+    is_local: bool,
+    bg_cache_stream: Option<ResolvedAudioStream>,
+}
 
 #[derive(Clone)]
 struct RenderParamsSnapshot {
@@ -522,44 +536,8 @@ impl PlaybackCoordinator {
         self.shared.prebuffer_signal.store(false, Ordering::Release);
         self.inner.lock().standby_autoplay_track = None;
 
-        let cache_key = format!("{}::opus", track.identifier);
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let (source, mime_hint, ext_hint, resolved_loudness, codec_label, from_disk_cache) =
-            self.open_track_media_source(&track, false, false, cancel_flag.clone()).await?;
-
-        let (producer, consumer) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
         let (handle, info, effective_codec_label, effective_resolved_loudness, final_consumer) =
-            match spawn_decoder_async(
-                source,
-                mime_hint,
-                ext_hint,
-                start_pos_ms,
-                producer,
-                cancel_flag,
-            )
-            .await
-            {
-                Ok((h, info)) => (h, info, codec_label, resolved_loudness, consumer),
-                Err(first_err) if from_disk_cache => {
-                    self.sources.media_cache.remove_disk_audio(&cache_key);
-                    let retry_cancel = Arc::new(AtomicBool::new(false));
-                    let (source2, mime2, ext2, loud2, codec2, _) =
-                        self.open_track_media_source(&track, false, true, retry_cancel.clone()).await?;
-                    let (prod2, cons2) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
-                    let (h2, info2) = spawn_decoder_async(
-                        source2,
-                        mime2,
-                        ext2,
-                        start_pos_ms,
-                        prod2,
-                        retry_cancel,
-                    )
-                    .await
-                    .map_err(|_| first_err)?;
-                    (h2, info2, codec2, loud2, cons2)
-                }
-                Err(e) => return Err(e),
-            };
+            self.open_and_spawn_decoder(&track, start_pos_ms, Some(sid)).await?;
 
         // Check superseded session
         if self.inner.lock().session_id != sid {
@@ -638,35 +616,9 @@ impl PlaybackCoordinator {
         track_key: String,
         loudness_db: Option<f32>,
     ) -> AudioResult<()> {
-        let cache_key = format!("{}::opus", track.identifier);
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let (source, mime_hint, ext_hint, resolved_loudness, _, from_disk_cache) =
-            self.open_track_media_source(&track, false, false, cancel_flag.clone()).await?;
-        let (producer, consumer) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
-        let (handle, final_resolved_loudness, final_consumer) = match spawn_decoder_async(
-            source,
-            mime_hint,
-            ext_hint,
-            0,
-            producer,
-            cancel_flag,
-        )
-        .await
-        {
-            Ok((h, _)) => (h, resolved_loudness, consumer),
-            Err(first_err) if from_disk_cache => {
-                self.sources.media_cache.remove_disk_audio(&cache_key);
-                let retry_cancel = Arc::new(AtomicBool::new(false));
-                let (s2, m2, e2, l2, _, _) =
-                    self.open_track_media_source(&track, false, true, retry_cancel.clone()).await?;
-                let (p2, c2) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
-                let (h2, _) = spawn_decoder_async(s2, m2, e2, 0, p2, retry_cancel)
-                    .await
-                    .map_err(|_| first_err)?;
-                (h2, l2, c2)
-            }
-            Err(e) => return Err(e),
-        };
+        let sid = self.inner.lock().session_id;
+        let (handle, _info, _codec, final_resolved_loudness, final_consumer) =
+            self.open_and_spawn_decoder(&track, 0, Some(sid)).await?;
 
         let old_b = {
             let mut g = self.inner.lock();
@@ -683,20 +635,180 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
+    async fn try_open_and_probe(
+        &self,
+        track: &Track,
+        cache_key: &str,
+        start_pos_ms: u64,
+        bypass_cache: bool,
+        force_yt_dlp: bool,
+        skip_disk_cache: bool,
+    ) -> Result<
+        (DeckDecoderHandle, DecodedStreamInfo, String, Option<f64>, Consumer<f32>),
+        (AudioError, bool, bool, bool),
+    > {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let probe_done = Arc::new(AtomicBool::new(false));
+        let opened = self
+            .open_track_media_source(
+                track,
+                bypass_cache,
+                force_yt_dlp,
+                skip_disk_cache,
+                cancel_flag.clone(),
+                probe_done.clone(),
+            )
+            .await
+            .map_err(|e| {
+                (
+                    e,
+                    false,
+                    force_yt_dlp,
+                    track.source == spotibai_core::SearchSource::Local
+                        || track.identifier.starts_with("local:"),
+                )
+            })?;
+
+        let (producer, consumer) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
+        match spawn_decoder_async_with_probe_flag(
+            opened.source,
+            opened.mime_hint,
+            opened.ext_hint,
+            start_pos_ms,
+            producer,
+            cancel_flag,
+            Some(probe_done),
+        )
+        .await
+        {
+            Ok((handle, info)) => {
+                if let Some(bg_stream) = opened.bg_cache_stream {
+                    self.sources.media_cache.cache_audio_in_background(
+                        cache_key.to_string(),
+                        bg_stream,
+                        Some(track.clone()),
+                    );
+                }
+                Ok((
+                    handle,
+                    info,
+                    opened.codec_label,
+                    opened.loudness_db,
+                    consumer,
+                ))
+            }
+            Err(e) => Err((e, opened.from_disk_cache, opened.used_yt_dlp, opened.is_local)),
+        }
+    }
+
+    async fn open_and_spawn_decoder(
+        &self,
+        track: &Track,
+        start_pos_ms: u64,
+        expected_session_id: Option<u64>,
+    ) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo, String, Option<f64>, Consumer<f32>)> {
+        let is_superseded = || {
+            expected_session_id.is_some_and(|sid| self.inner.lock().session_id != sid)
+        };
+        let cache_key = format!("{}::opus", track.identifier);
+
+        // Attempt 1: disk cache / hot RAM / cached remote stream
+        let (mut last_err, mut used_yt_dlp, mut is_local) = match self
+            .try_open_and_probe(track, &cache_key, start_pos_ms, false, false, false)
+            .await
+        {
+            Ok(res) => return Ok(res),
+            Err((first_err, from_disk_cache, used_yt, local)) => {
+                if from_disk_cache && !is_superseded() && !first_err.is_cancelled() {
+                    self.sources.media_cache.remove_disk_audio(&cache_key);
+                    match self
+                        .try_open_and_probe(track, &cache_key, start_pos_ms, false, false, true)
+                        .await
+                    {
+                        Ok(res) => return Ok(res),
+                        Err((remote_err, _, remote_yt, remote_local)) => {
+                            (remote_err, remote_yt, remote_local)
+                        }
+                    }
+                } else {
+                    (first_err, used_yt, local)
+                }
+            }
+        };
+
+        // Attempt 2: invalidate stream + visitor_data and freshly resolve on remote failure
+        if !is_local && !last_err.is_cancelled() && !is_superseded() {
+            warn!(
+                "Open/probe failed for {} ({}): {}; invalidating cache & retrying fresh resolve",
+                track.identifier, track.title, last_err
+            );
+            self.sources.invalidate_for_retry(track);
+            match self
+                .try_open_and_probe(track, &cache_key, start_pos_ms, true, false, true)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err((err2, _, yt2, local2)) => {
+                    last_err = err2;
+                    used_yt_dlp = yt2;
+                    is_local = local2;
+                }
+            }
+        }
+
+        // Attempt 3: escalate to yt-dlp failover
+        if !used_yt_dlp && !is_local && !last_err.is_cancelled() && !is_superseded() {
+            warn!(
+                "Fresh InnerTube/provider retry failed for {} ({}): {}; escalating to yt-dlp",
+                track.identifier, track.title, last_err
+            );
+            self.sources.invalidate_stream(&track.identifier);
+            match self
+                .try_open_and_probe(track, &cache_key, start_pos_ms, true, true, true)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err((err3, _, _, _)) => {
+                    let missing_ytdlp = matches!(
+                        &err3,
+                        AudioError::Source(SourceError::YtDlp(msg)) if msg.contains("not found")
+                    );
+                    if !missing_ytdlp {
+                        last_err = err3;
+                    }
+                }
+            }
+        }
+
+        Err(last_err)
+    }
+
     async fn open_track_media_source(
         &self,
         track: &Track,
+        bypass_cache: bool,
         force_yt_dlp: bool,
         skip_disk_cache: bool,
         cancel: Arc<AtomicBool>,
-    ) -> AudioResult<(Box<dyn symphonia::core::io::MediaSource>, Option<String>, Option<String>, Option<f64>, String, bool)> {
+        probe_done: Arc<AtomicBool>,
+    ) -> AudioResult<OpenedMediaSource> {
         let cache_key = format!("{}::opus", track.identifier);
         // 1. Hot RAM seek cache (instant < 0.2 ms)
-        if !skip_disk_cache {
+        if !skip_disk_cache && !bypass_cache && !force_yt_dlp {
             if let Some((bytes, mime, codec)) = self.sources.media_cache.get_hot(&cache_key) {
                 if !bytes.is_empty() {
                     let ext = mime_to_ext(&mime).to_string();
-                    return Ok((Box::new(ArcBytesSource::new(bytes)), Some(mime), Some(ext), track.loudness_db, codec.unwrap_or_else(|| "opus".into()), true));
+                    return Ok(OpenedMediaSource {
+                        source: Box::new(ArcBytesSource::new(bytes)),
+                        mime_hint: Some(mime),
+                        ext_hint: Some(ext),
+                        loudness_db: track.loudness_db,
+                        codec_label: codec.unwrap_or_else(|| "opus".into()),
+                        from_disk_cache: true,
+                        used_yt_dlp: false,
+                        is_local: false,
+                        bg_cache_stream: None,
+                    });
                 }
             }
             // 2. SSD disk cache (64 KiB BufReader — never maps large audio into host Working Set)
@@ -704,7 +816,17 @@ impl PlaybackCoordinator {
                 match BufferedFileSource::open(&path) {
                     Ok(src) => {
                         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("webm").to_string();
-                        return Ok((Box::new(src), Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext), true));
+                        return Ok(OpenedMediaSource {
+                            source: Box::new(src),
+                            mime_hint: Some(mime),
+                            ext_hint: Some(ext.clone()),
+                            loudness_db: track.loudness_db,
+                            codec_label: codec.unwrap_or(ext),
+                            from_disk_cache: true,
+                            used_yt_dlp: false,
+                            is_local: false,
+                            bg_cache_stream: None,
+                        });
                     }
                     Err(_) => {
                         self.sources.media_cache.remove_disk_audio(&cache_key);
@@ -713,29 +835,73 @@ impl PlaybackCoordinator {
             }
         }
         // 3. Remote / Local resolution
-        let stream = self.sources.resolve_stream(track, AudioPrefer::Opus, false, force_yt_dlp).await?;
+        let stream = self
+            .sources
+            .resolve_stream(track, AudioPrefer::Opus, bypass_cache, force_yt_dlp)
+            .await?;
+        let used_yt_dlp = stream.provider == "yt-dlp";
         if stream.is_direct_file {
             let path = std::path::PathBuf::from(&stream.url);
             let src = BufferedFileSource::open(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("flac").to_string();
-            return Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec, false));
+            return Ok(OpenedMediaSource {
+                source: Box::new(src),
+                mime_hint: Some(stream.mime_type),
+                ext_hint: Some(ext),
+                loudness_db: stream.loudness_db,
+                codec_label: stream.codec,
+                from_disk_cache: false,
+                used_yt_dlp: false,
+                is_local: true,
+                bg_cache_stream: None,
+            });
         }
         if stream.is_hls {
             let asset = Arc::new(self.sources.hls.assemble(&stream.url).await?);
-            match asset.as_ref() {
+            let source: Box<dyn symphonia::core::io::MediaSource> = match asset.as_ref() {
                 spotibai_sources::AssembledHlsAsset::Memory(bytes) => {
-                    return Ok((Box::new(ArcBytesSource::new(bytes.clone())), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec, false));
+                    Box::new(ArcBytesSource::new(bytes.clone()))
                 }
                 spotibai_sources::AssembledHlsAsset::TempFile(path) => {
-                    let src = OwnedTempFileSource::open(path, asset.clone())?;
-                    return Ok((Box::new(src), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec, false));
+                    Box::new(OwnedTempFileSource::open(path, asset.clone())?)
                 }
-            }
+            };
+            return Ok(OpenedMediaSource {
+                source,
+                mime_hint: Some("audio/mp4".into()),
+                ext_hint: Some("m4a".into()),
+                loudness_db: stream.loudness_db,
+                codec_label: stream.codec,
+                from_disk_cache: false,
+                used_yt_dlp,
+                is_local: false,
+                bg_cache_stream: None,
+            });
         }
 
-        // Kick off non-blocking background disk caching straight to `.part` file
-        self.sources.media_cache.cache_audio_in_background(cache_key, stream.clone(), Some(track.clone()));
+        // Defer background disk caching until Symphonia probe succeeds so dead 403 URLs don't lock `in_flight`
+        let bg_stream = stream.clone();
         let ext = mime_to_ext(&stream.mime_type).to_string();
+        let sources_for_refresh = self.sources.clone();
+        let track_for_refresh = track.clone();
+        let refresher: StreamRefreshFn = Arc::new(move || {
+            let sources = sources_for_refresh.clone();
+            let tr = track_for_refresh.clone();
+            Box::pin(async move {
+                sources.invalidate_for_retry(&tr);
+                let fresh = match sources.resolve_stream(&tr, AudioPrefer::Opus, true, false).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        sources.invalidate_stream(&tr.identifier);
+                        sources.resolve_stream(&tr, AudioPrefer::Opus, true, true).await.ok()?
+                    }
+                };
+                if fresh.is_hls || fresh.is_direct_file {
+                    return None;
+                }
+                Some((fresh.url, fresh.headers, fresh.content_length))
+            })
+        });
         let src = HttpRangeSource::new(
             self.runtime_handle.clone(),
             self.sources.http.clone(),
@@ -743,8 +909,19 @@ impl PlaybackCoordinator {
             stream.headers,
             stream.content_length,
             cancel,
-        );
-        Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec, false))
+        )
+        .with_midstream_refresh(probe_done, refresher);
+        Ok(OpenedMediaSource {
+            source: Box::new(src),
+            mime_hint: Some(stream.mime_type),
+            ext_hint: Some(ext),
+            loudness_db: stream.loudness_db,
+            codec_label: stream.codec,
+            from_disk_cache: false,
+            used_yt_dlp,
+            is_local: false,
+            bg_cache_stream: Some(bg_stream),
+        })
     }
 
     pub fn pause(&self) {

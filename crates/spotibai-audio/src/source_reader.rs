@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::fs::File;
+use std::future::Future;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use bytes::Bytes;
@@ -9,6 +11,13 @@ use memmap2::Mmap;
 use reqwest::Client;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
+
+pub type StreamRefreshFn = Arc<
+    dyn Fn() -> Pin<
+            Box<dyn Future<Output = Option<(String, HashMap<String, String>, Option<u64>)>> + Send>,
+        > + Send
+        + Sync,
+>;
 
 const HTTP_CHUNK_BYTES: u64 = 512 * 1024; // Bounded 512 KiB upstream Range chunk (1 MiB max / 2 decks)
 const FILE_BUF_BYTES: usize = 64 * 1024;
@@ -72,6 +81,9 @@ pub struct HttpRangeSource {
     buf_start: u64,
     buf: Bytes,
     cancel: Arc<AtomicBool>,
+    probe_done: Option<Arc<AtomicBool>>,
+    refresher: Option<StreamRefreshFn>,
+    refreshes_used: u8,
 }
 
 impl HttpRangeSource {
@@ -93,7 +105,20 @@ impl HttpRangeSource {
             buf_start: 0,
             buf: Bytes::new(),
             cancel,
+            probe_done: None,
+            refresher: None,
+            refreshes_used: 0,
         }
+    }
+
+    pub fn with_midstream_refresh(
+        mut self,
+        probe_done: Arc<AtomicBool>,
+        refresher: StreamRefreshFn,
+    ) -> Self {
+        self.probe_done = Some(probe_done);
+        self.refresher = Some(refresher);
+        self
     }
 
     fn fill_at(&mut self, offset: u64) -> std::io::Result<()> {
@@ -115,109 +140,177 @@ impl HttpRangeSource {
             .map(|len| (offset + HTTP_CHUNK_BYTES - 1).min(len - 1))
             .unwrap_or(offset + HTTP_CHUNK_BYTES - 1);
 
-        let http = self.http.clone();
-        let url = self.url.clone();
-        let headers = self.headers.clone();
-        let cancel = self.cancel.clone();
+        loop {
+            let http = self.http.clone();
+            let url = self.url.clone();
+            let headers = self.headers.clone();
+            let cancel = self.cancel.clone();
 
-        let fetched = self.handle.block_on(async move {
-            let wait_cancel = |flag: Arc<AtomicBool>| async move {
-                loop {
-                    if flag.load(Ordering::Acquire) {
-                        return;
+            let fetch_res = self.handle.block_on(async move {
+                let wait_cancel = |flag: Arc<AtomicBool>| async move {
+                    loop {
+                        if flag.load(Ordering::Acquire) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            };
-            let mut last_err = None;
-            for attempt in 0..2 {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "decoder cancelled",
-                    ));
-                }
-                let mut req = http.get(&url).header("Range", format!("bytes={offset}-{end}"));
-                for (k, v) in &headers {
-                    req = req.header(k, v);
-                }
-                let send_res = tokio::select! {
-                    biased;
-                    _ = wait_cancel(cancel.clone()) => {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Interrupted,
-                            "decoder cancelled",
+                };
+                let mut last_err = None;
+                for attempt in 0..2 {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err((
+                            None,
+                            std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "decoder cancelled",
+                            ),
                         ));
                     }
-                    res = req.send() => res,
-                };
-                match send_res {
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        if matches!(status, 403 | 410) {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                format!("HTTP {status}"),
-                            ));
-                        }
-                        if status == 416 {
-                            return Ok((Bytes::new(), None));
-                        }
-                        if !resp.status().is_success() {
-                            last_err = Some(std::io::Error::other(format!("HTTP {status}")));
+                    let mut req = http
+                        .get(&url)
+                        .header("Range", format!("bytes={offset}-{end}"));
+                    for (k, v) in &headers {
+                        if k.eq_ignore_ascii_case("range") {
                             continue;
                         }
-                        let total = resp
-                            .headers()
-                            .get("content-range")
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|s| s.split('/').nth(1))
-                            .and_then(|s| s.parse::<u64>().ok())
-                            .or_else(|| {
-                                if status == 200 {
-                                    resp.content_length()
-                                } else {
-                                    None
-                                }
-                            });
-                        let bytes = tokio::select! {
-                            biased;
-                            _ = wait_cancel(cancel.clone()) => {
-                                return Err(std::io::Error::new(
+                        req = req.header(k, v);
+                    }
+                    let send_res = tokio::select! {
+                        biased;
+                        _ = wait_cancel(cancel.clone()) => {
+                            return Err((
+                                None,
+                                std::io::Error::new(
                                     std::io::ErrorKind::Interrupted,
                                     "decoder cancelled",
+                                ),
+                            ));
+                        }
+                        res = req.send() => res,
+                    };
+                    match send_res {
+                        Ok(resp) => {
+                            let status = resp.status().as_u16();
+                            if matches!(status, 403 | 410) {
+                                return Err((
+                                    Some(status),
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::PermissionDenied,
+                                        format!("HTTP {status}"),
+                                    ),
                                 ));
                             }
-                            b = resp.bytes() => b.map_err(|e| std::io::Error::other(e.to_string()))?,
-                        };
-                        return Ok((bytes, total));
-                    }
-                    Err(e) => {
-                        last_err = Some(std::io::Error::other(e.to_string()));
-                        if attempt == 0 {
-                            tokio::select! {
+                            if status == 416 {
+                                return Ok((Bytes::new(), None));
+                            }
+                            if !resp.status().is_success() {
+                                last_err = Some(std::io::Error::other(format!("HTTP {status}")));
+                                continue;
+                            }
+                            let total = resp
+                                .headers()
+                                .get("content-range")
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|s| s.split('/').nth(1))
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .or_else(|| {
+                                    if status == 200 {
+                                        resp.content_length()
+                                    } else {
+                                        None
+                                    }
+                                });
+                            let bytes = tokio::select! {
                                 biased;
                                 _ = wait_cancel(cancel.clone()) => {
-                                    return Err(std::io::Error::new(
-                                        std::io::ErrorKind::Interrupted,
-                                        "decoder cancelled",
+                                    return Err((
+                                        None,
+                                        std::io::Error::new(
+                                            std::io::ErrorKind::Interrupted,
+                                            "decoder cancelled",
+                                        ),
                                     ));
                                 }
-                                _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                                b = resp.bytes() => b.map_err(|e| (None, std::io::Error::other(e.to_string())))?,
+                            };
+                            return Ok((bytes, total));
+                        }
+                        Err(e) => {
+                            last_err = Some(std::io::Error::other(e.to_string()));
+                            if attempt == 0 {
+                                tokio::select! {
+                                    biased;
+                                    _ = wait_cancel(cancel.clone()) => {
+                                        return Err((
+                                            None,
+                                            std::io::Error::new(
+                                                std::io::ErrorKind::Interrupted,
+                                                "decoder cancelled",
+                                            ),
+                                        ));
+                                    }
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                                }
                             }
                         }
                     }
                 }
-            }
-            Err(last_err.unwrap_or_else(|| std::io::Error::other("HTTP range fetch failed")))
-        })?;
+                Err((
+                    None,
+                    last_err.unwrap_or_else(|| std::io::Error::other("HTTP range fetch failed")),
+                ))
+            });
 
-        if let Some(t) = fetched.1 {
-            self.total_len = Some(t);
+            match fetch_res {
+                Ok(fetched) => {
+                    if let Some(t) = fetched.1 {
+                        self.total_len = Some(t);
+                    }
+                    self.buf_start = offset;
+                    self.buf = fetched.0;
+                    return Ok(());
+                }
+                Err((Some(403 | 410), orig_err)) => {
+                    let can_refresh = self
+                        .probe_done
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Acquire))
+                        && self.refreshes_used < 2;
+                    let Some(refresher) = self.refresher.clone().filter(|_| can_refresh) else {
+                        return Err(orig_err);
+                    };
+                    self.refreshes_used += 1;
+                    let cancel = self.cancel.clone();
+                    let refreshed = self.handle.block_on(async move {
+                        let wait_cancel = |flag: Arc<AtomicBool>| async move {
+                            loop {
+                                if flag.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = wait_cancel(cancel) => None,
+                            res = refresher() => res,
+                        }
+                    });
+                    if let Some((new_url, new_headers, new_len)) = refreshed {
+                        let compatible = self.total_len.is_none()
+                            || new_len.is_none()
+                            || new_len == self.total_len;
+                        if compatible {
+                            self.url = new_url;
+                            self.headers = new_headers;
+                            continue;
+                        }
+                    }
+                    return Err(orig_err);
+                }
+                Err((_, err)) => return Err(err),
+            }
         }
-        self.buf_start = offset;
-        self.buf = fetched.0;
-        Ok(())
     }
 }
 

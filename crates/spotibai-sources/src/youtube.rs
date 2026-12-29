@@ -12,10 +12,11 @@ use tracing::{debug, warn};
 use url::Url;
 use spotibai_core::{to_canonical_track_id, ArtistRelease, ArtistTrackItem, SearchSource, Track};
 use crate::error::{SourceError, SourceResult};
-use crate::http::{CHROME_UA, VISIONOS_UA};
+use crate::http::{probe_stream_range_access, CHROME_UA, VISIONOS_UA};
 use crate::types::{compute_safe_stream_expiry, now_ms, AudioPrefer, ResolvedAudioStream};
 
 const VISITOR_DATA_TTL_MS: i64 = 20 * 60 * 1000;
+const MAX_VISITOR_RANGE_ATTEMPTS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VisitorCacheFile {
@@ -183,6 +184,11 @@ impl YoutubeProvider {
         }
     }
 
+    pub fn invalidate_visitor_data(&self) {
+        *self.visitor_cache.lock() = None;
+        let _ = fs::remove_file(Self::visitor_cache_file(&self.cache_dir));
+    }
+
     pub async fn get_visitor_data(&self, force_refresh: bool) -> Option<String> {
         if !force_refresh {
             if let Some((ref vd, exp)) = *self.visitor_cache.lock() {
@@ -266,44 +272,107 @@ impl YoutubeProvider {
         prefer: AudioPrefer,
         force_refresh_visitor: bool,
     ) -> SourceResult<ResolvedAudioStream> {
-        let mut visitor = self.get_visitor_data(force_refresh_visitor).await;
-        let mut capped_fallback: Option<ResolvedAudioStream> = None;
+        let mut verified_fallback: Option<ResolvedAudioStream> = None;
 
         for client in STREAM_CLIENTS {
-            let attempt = self.try_player_client(video_id, client, visitor.as_deref(), prefer).await;
-            match attempt {
-                Ok(stream) => {
-                    if !stream.capped_at_1mib {
-                        return Ok(stream);
-                    }
-                    if capped_fallback.is_none() {
-                        capped_fallback = Some(stream);
-                    }
-                }
-                Err(e) => {
-                    if client.needs_visitor_data && !force_refresh_visitor {
-                        if let Some(fresh_vd) = self.get_visitor_data(true).await {
-                            visitor = Some(fresh_vd);
-                            if let Ok(stream) = self.try_player_client(video_id, client, visitor.as_deref(), prefer).await {
-                                if !stream.capped_at_1mib {
-                                    return Ok(stream);
-                                }
-                                if capped_fallback.is_none() {
-                                    capped_fallback = Some(stream);
+            if client.needs_visitor_data {
+                for attempt in 0..MAX_VISITOR_RANGE_ATTEMPTS {
+                    let visitor = if attempt == 0 {
+                        self.get_visitor_data(force_refresh_visitor).await
+                    } else {
+                        self.invalidate_visitor_data();
+                        match self.get_visitor_data(true).await {
+                            Some(vd) => Some(vd),
+                            None => break,
+                        }
+                    };
+                    match self
+                        .try_player_client(video_id, client, visitor.as_deref(), prefer)
+                        .await
+                    {
+                        Ok(stream) => {
+                            match probe_stream_range_access(
+                                &self.http,
+                                &stream.url,
+                                &stream.headers,
+                                stream.content_length,
+                            )
+                            .await
+                            {
+                                Ok(()) => return Ok(stream),
+                                Err(status) => {
+                                    warn!(
+                                        "InnerTube {} stream for {} rejected EOF range with HTTP {} (attempt {}/{}), rotating visitor_data",
+                                        client.name,
+                                        video_id,
+                                        status,
+                                        attempt + 1,
+                                        MAX_VISITOR_RANGE_ATTEMPTS
+                                    );
+                                    self.invalidate_visitor_data();
+                                    continue;
                                 }
                             }
                         }
+                        Err(e) => {
+                            debug!(
+                                "InnerTube client {} failed for {}: {}",
+                                client.name, video_id, e
+                            );
+                            if attempt == 0 && !force_refresh_visitor {
+                                continue;
+                            }
+                            break;
+                        }
                     }
-                    debug!("InnerTube client {} failed for {}: {}", client.name, video_id, e);
+                }
+            } else {
+                match self.try_player_client(video_id, client, None, prefer).await {
+                    Ok(mut stream) => {
+                        match probe_stream_range_access(
+                            &self.http,
+                            &stream.url,
+                            &stream.headers,
+                            stream.content_length,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                if stream.content_length.is_some_and(|l| l > 1_048_576) {
+                                    stream.capped_at_1mib = false;
+                                }
+                                if !stream.capped_at_1mib {
+                                    return Ok(stream);
+                                }
+                                if verified_fallback.is_none() {
+                                    verified_fallback = Some(stream);
+                                }
+                            }
+                            Err(status) => {
+                                debug!(
+                                    "InnerTube fallback client {} rejected EOF range with HTTP {} for {}",
+                                    client.name, status, video_id
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        debug!(
+                            "InnerTube client {} failed for {}: {}",
+                            client.name, video_id, e
+                        );
+                    }
                 }
             }
         }
 
-        if let Some(fb) = capped_fallback {
+        if let Some(fb) = verified_fallback {
             warn!("Using capped InnerTube fallback for {video_id} ({})", fb.provider);
             return Ok(fb);
         }
-        Err(SourceError::NoStream(format!("All InnerTube clients failed for {video_id}")))
+        Err(SourceError::NoStream(format!(
+            "All InnerTube clients failed or returned HTTP 403 for {video_id}"
+        )))
     }
 
     async fn try_player_client(
@@ -1050,5 +1119,213 @@ fn find_first_channel_avatar(val: &serde_json::Value) -> Option<String> {
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::with_capacity(2048);
+        let mut chunk = [0u8; 1024];
+        let mut content_len: Option<usize> = None;
+        let mut header_end: Option<usize> = None;
+        loop {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let hdr = String::from_utf8_lossy(&buf[..end]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_len.unwrap_or(0) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    async fn write_http_response(
+        sock: &mut tokio::net::TcpStream,
+        status: &str,
+        content_type: &str,
+        extra_headers: &str,
+        body: &str,
+    ) {
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn rotates_poisoned_visitor_data_when_tail_range_returns_403() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let base_srv = base.clone();
+        let poisoned_hits = Arc::new(AtomicUsize::new(0));
+        let poisoned_hits_srv = poisoned_hits.clone();
+        let healthy_hits = Arc::new(AtomicUsize::new(0));
+        let healthy_hits_srv = healthy_hits.clone();
+        let clen: u64 = 2_000_000;
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let base_srv = base_srv.clone();
+                let poisoned_hits_srv = poisoned_hits_srv.clone();
+                let healthy_hits_srv = healthy_hits_srv.clone();
+                tokio::spawn(async move {
+                    let req = read_http_request(&mut sock).await;
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("GET /sw.js_data") {
+                        let arr = serde_json::json!([[[], [], [[["", "", "", "", "", "", "", "", "", "", "", "", "", "HEALTHY_VD"]]]]]);
+                        let body = format!(")]}}'\n{arr}");
+                        write_http_response(&mut sock, "200 OK", "text/plain", "", &body).await;
+                    } else if first_line.starts_with("POST /youtubei/v1/player") {
+                        let is_poisoned = req.contains("POISONED_VD");
+                        let stream_path = if is_poisoned {
+                            "/videoplayback/poisoned"
+                        } else {
+                            "/videoplayback/healthy"
+                        };
+                        let json = serde_json::json!({
+                            "playabilityStatus": { "status": "OK" },
+                            "streamingData": {
+                                "adaptiveFormats": [{
+                                    "itag": 251,
+                                    "mimeType": "audio/webm; codecs=\"opus\"",
+                                    "bitrate": 128000,
+                                    "contentLength": clen.to_string(),
+                                    "url": format!("{base_srv}{stream_path}")
+                                }]
+                            }
+                        });
+                        write_http_response(&mut sock, "200 OK", "application/json", "", &json.to_string()).await;
+                    } else if first_line.starts_with("GET /videoplayback/poisoned") {
+                        poisoned_hits_srv.fetch_add(1, Ordering::Relaxed);
+                        if req.to_ascii_lowercase().contains("bytes=0-") {
+                            write_http_response(&mut sock, "206 Partial Content", "audio/webm", "Content-Range: bytes 0-0/2000000\r\n", "x").await;
+                        } else {
+                            write_http_response(&mut sock, "403 Forbidden", "text/plain", "", "").await;
+                        }
+                    } else if first_line.starts_with("GET /videoplayback/healthy") {
+                        healthy_hits_srv.fetch_add(1, Ordering::Relaxed);
+                        write_http_response(
+                            &mut sock,
+                            "206 Partial Content",
+                            "audio/webm",
+                            &format!("Content-Range: bytes {}-{}/{clen}\r\n", clen - 1, clen - 1),
+                            "y",
+                        )
+                        .await;
+                    } else {
+                        write_http_response(&mut sock, "404 Not Found", "text/plain", "", "").await;
+                    }
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join("cache").join("innertube");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cached = VisitorCacheFile {
+            visitor_data: "POISONED_VD".into(),
+            expires_at_ms: now_ms() + 60_000,
+        };
+        fs::write(cache_dir.join("visitor-data.json"), serde_json::to_string(&cached).unwrap()).unwrap();
+
+        let yt = YoutubeProvider::new(reqwest::Client::new(), tmp.path().to_path_buf()).with_api_base(&base);
+        let stream = yt
+            .resolve_audio_stream("dQw4w9WgXcQ", AudioPrefer::Opus, false)
+            .await
+            .expect("should rotate poisoned visitor_data and return healthy stream");
+
+        assert!(stream.url.ends_with("/videoplayback/healthy"));
+        assert!(poisoned_hits.load(Ordering::Relaxed) >= 1);
+        assert!(healthy_hits.load(Ordering::Relaxed) >= 1);
+        let persisted: VisitorCacheFile =
+            serde_json::from_str(&fs::read_to_string(cache_dir.join("visitor-data.json")).unwrap()).unwrap();
+        assert_eq!(persisted.visitor_data, "HEALTHY_VD");
+    }
+
+    #[tokio::test]
+    async fn rejects_capped_fallback_client_returning_403_at_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let base_srv = base.clone();
+        let clen: u64 = 2_000_000;
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let base_srv = base_srv.clone();
+                tokio::spawn(async move {
+                    let req = read_http_request(&mut sock).await;
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("GET /sw.js_data") {
+                        write_http_response(&mut sock, "500 Error", "text/plain", "", "").await;
+                    } else if first_line.starts_with("POST /youtubei/v1/player") {
+                        if req.contains("\"VISIONOS\"") {
+                            let json = serde_json::json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED" } });
+                            write_http_response(&mut sock, "200 OK", "application/json", "", &json.to_string()).await;
+                        } else if req.contains("\"ANDROID\"") {
+                            let json = serde_json::json!({
+                                "playabilityStatus": { "status": "OK" },
+                                "streamingData": {
+                                    "adaptiveFormats": [{
+                                        "itag": 251,
+                                        "mimeType": "audio/webm; codecs=\"opus\"",
+                                        "bitrate": 128000,
+                                        "contentLength": clen.to_string(),
+                                        "url": format!("{base_srv}/videoplayback/capped")
+                                    }]
+                                }
+                            });
+                            write_http_response(&mut sock, "200 OK", "application/json", "", &json.to_string()).await;
+                        } else {
+                            let json = serde_json::json!({ "playabilityStatus": { "status": "UNPLAYABLE" } });
+                            write_http_response(&mut sock, "200 OK", "application/json", "", &json.to_string()).await;
+                        }
+                    } else if first_line.starts_with("GET /videoplayback/capped") {
+                        if req.to_ascii_lowercase().contains("bytes=0-") {
+                            write_http_response(&mut sock, "206 Partial Content", "audio/webm", "Content-Range: bytes 0-0/2000000\r\n", "x").await;
+                        } else {
+                            write_http_response(&mut sock, "403 Forbidden", "text/plain", "", "").await;
+                        }
+                    } else {
+                        write_http_response(&mut sock, "404 Not Found", "text/plain", "", "").await;
+                    }
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let yt = YoutubeProvider::new(reqwest::Client::new(), tmp.path().to_path_buf()).with_api_base(&base);
+        let err = yt.resolve_audio_stream("kJQP7kiw5Fk", AudioPrefer::Opus, false).await;
+        assert!(err.is_err(), "expected Err when all fallback clients return 403 at EOF");
     }
 }

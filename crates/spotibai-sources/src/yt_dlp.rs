@@ -18,6 +18,7 @@ use spotibai_core::{
     YtDlpUpdateResponse,
 };
 use crate::error::{SourceError, SourceResult};
+use crate::http::probe_stream_range_access;
 use crate::job_object::KillOnCloseJob;
 use crate::types::{compute_safe_stream_expiry, now_ms, AudioPrefer, ResolvedAudioStream};
 
@@ -29,6 +30,13 @@ const META_TIMEOUT: Duration = Duration::from_secs(6);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+fn deserialize_bool_or_null<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct YtDlpMetaCache {
@@ -36,6 +44,7 @@ struct YtDlpMetaCache {
     size: u64,
     mtime_ms: u64,
     version: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_bool_or_null")]
     supports_js_runtimes: bool,
 }
 
@@ -289,6 +298,45 @@ impl YtDlpManager {
         let bin = self
             .resolve_binary(false)
             .ok_or_else(|| SourceError::YtDlp("yt-dlp binary not found".into()))?;
+        for attempt in 0..2 {
+            let stream = self.extract_audio_stream_once(&bin, target_url, prefer).await?;
+            if stream.is_hls {
+                return Ok(stream);
+            }
+            match probe_stream_range_access(
+                &self.http,
+                &stream.url,
+                &stream.headers,
+                stream.content_length,
+            )
+            .await
+            {
+                Ok(()) => return Ok(stream),
+                Err(status) => {
+                    warn!(
+                        "yt-dlp stream for {} rejected EOF range with HTTP {} (attempt {}/2)",
+                        target_url,
+                        status,
+                        attempt + 1
+                    );
+                    if attempt == 1 {
+                        return Err(SourceError::HttpStatus {
+                            status,
+                            message: format!("yt-dlp stream rejected with HTTP {status}"),
+                        });
+                    }
+                }
+            }
+        }
+        Err(SourceError::YtDlp("yt-dlp extraction exhausted retries".into()))
+    }
+
+    async fn extract_audio_stream_once(
+        &self,
+        bin: &ResolvedYtDlpBinary,
+        target_url: &str,
+        prefer: AudioPrefer,
+    ) -> SourceResult<ResolvedAudioStream> {
         let selector = match prefer {
             AudioPrefer::Opus => {
                 "bestaudio[acodec=opus][ext=webm]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio"
@@ -359,6 +407,13 @@ impl YtDlpManager {
         let mut headers = std::collections::HashMap::new();
         if let Some(obj) = json.get("http_headers").and_then(|v| v.as_object()) {
             for (k, v) in obj {
+                let lower = k.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "range" | "host" | "content-length" | "accept-encoding"
+                ) {
+                    continue;
+                }
                 if let Some(vs) = v.as_str() {
                     headers.insert(k.clone(), vs.to_string());
                 }
